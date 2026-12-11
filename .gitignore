@@ -1,4 +1,5 @@
 /.build/
+/V2/.build/
 /.cache/
 /.runtime/
 /dist/
