@@ -9,6 +9,7 @@ final class CaptureService {
     enum Failure { case permissionRequired, captureFailed }
     private(set) var lastError: String?
     private(set) var failure: Failure?
+    private(set) var imageRevision = 0
     let capturesDirectory: URL
     private var captureID: UUID?
     @ObservationIgnored private var selectionController: ScreenshotSelectionController?
@@ -123,6 +124,7 @@ final class CaptureService {
             if let selection, placement?.imageURL == url, placement?.screenFrame == selection.screenFrame {
                 placement?.frame = selection.frame
             }
+            imageRevision += 1
             return true
         } catch {
             lastError = "无法保存标注，请重试。"

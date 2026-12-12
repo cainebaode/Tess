@@ -7,6 +7,7 @@ enum SessionPhase: Equatable {
 }
 
 @MainActor @Observable final class AppModel {
+  enum WorkspacePage { case studio, result, settings }
   var preferences: AppPreferences
   var recent: SavedResult?
   var draft: SavedResult?
@@ -25,7 +26,7 @@ enum SessionPhase: Equatable {
   private(set) var isPracticing = false
   private(set) var practiceTranscript = ""
   var settingsSection: SettingsSection = .overview
-  var showingWorkspaceSettings = false
+  var workspacePage: WorkspacePage = .studio
   let configurations: APIConfigurationStore
   let asr: ASRService
   var activePanelDictation: PanelDictation?
@@ -44,12 +45,13 @@ enum SessionPhase: Equatable {
   var onClearWorkspaceDrafts: (() throws -> Void)?
   var openSelectionRewrite: (() -> Void)?
   var openResult: (() -> Void)?
+  var openScreenshotForEditing: ((URL) -> Void)?
   var openSettings: (() -> Void)?
   let studio: StudioStore
   var openStudio: (() -> Void)?
   var canEnterStudio: (() -> Bool)?
-  var hideStudioForCapture: (() -> Void)?
-  var restoreStudioAfterCapture: (() -> Void)?
+  var hideWorkspaceForCapture: (() -> Void)?
+  var restoreWorkspaceAfterCapture: (() -> Void)?
   struct StudioTake {
     let documentID: UUID?
     let replacing: StudioBlock?
@@ -1064,7 +1066,7 @@ enum SessionPhase: Equatable {
     studioTake = nil
     retryAudio = nil; retryExpiry?.cancel()
     let id = UUID(); sessionID = id
-    hideStudioForCapture?()
+    hideWorkspaceForCapture?()
     hideWindows?(); hideHUDImmediately?()
     task = Task { [weak self] in
       guard let self else { return }
@@ -1074,7 +1076,7 @@ enum SessionPhase: Equatable {
           self.finishCaptureFailure(failure)
         } else {
           self.finish(self.tr("已取消截图", "Screenshot cancelled"), showResult: false)
-          self.restoreStudioAfterCapture?()
+          self.restoreWorkspaceAfterCapture?()
         }
         return
       }
@@ -1083,8 +1085,13 @@ enum SessionPhase: Equatable {
       self.retryAudio = nil; self.retryExpiry?.cancel()
       self.replaceDraft(SavedResult(original: "", output: "", imageName: url.lastPathComponent, mode: self.preferences.textMode, origin: "screenshot"))
       guard self.persistResult() else { self.finish(self.status, showResult: true); return }
-      self.finish(self.tr("圈选或添加文字，按回车完成并复制。", "Mark up the image, then press Return to finish and copy."), showResult: true)
+      self.finish(self.tr("圈选或添加文字，按回车完成并复制。", "Mark up the image, then press Return to finish and copy."), showResult: false)
+      self.editResultScreenshot()
     }
+  }
+  func editResultScreenshot() {
+    guard !busy, activePanelDictation == nil, isImageOnlyResult, let url = imageURL else { return }
+    openScreenshotForEditing?(url)
   }
   func completeScreenshotEditing() {
     guard !busy, isImageOnlyResult else { return }
@@ -1097,7 +1104,7 @@ enum SessionPhase: Equatable {
     dismissFeedback(after: 1.35)
   }
   func finishCaptureFailure(_ failure: CaptureService.Failure) {
-    restoreStudioAfterCapture?()
+    restoreWorkspaceAfterCapture?()
     captureFailure = failure
     let message = failure == .permissionRequired
       ? tr("在系统设置中允许 Tess 录制屏幕后重试。若已开启，请退出并重新打开 Tess。", "Allow Tess to record the screen in System Settings, then retry. If already enabled, quit and reopen Tess.")
@@ -1132,7 +1139,6 @@ enum SessionPhase: Equatable {
   }
   func closeManualInput() {
     showingManualInput = false
-    if isImageOnlyResult { openResult?() }
   }
 
   func cancel() {
@@ -1158,7 +1164,7 @@ enum SessionPhase: Equatable {
     hotkeys.enableEscape(false); persistResult()
     showHUD?()
     dismissFeedback(after: 0.8)
-    if wasCapturing { restoreStudioAfterCapture?() }
+    if wasCapturing { restoreWorkspaceAfterCapture?() }
   }
   func shutdown() { _ = studio.flush(); activePanelDictation?.cancel(); cancel(); retryAudio = nil; retryExpiry?.cancel(); savePreferences(); persistResult(); hotkeys.suspend() }
   func clearTemporaryContent() {

@@ -171,6 +171,7 @@ enum ASRError: Error { case silence, isolatedFailure, busy, modelNotReady }
     let oldImage: URL
     var events: [String] = []
     var openedResults: Int { events.filter { $0 == "result" }.count }
+    var openedScreenshots: [URL] = []
 
     init(root: URL) throws {
         let directory = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -192,6 +193,7 @@ enum ASRError: Error { case silence, isolatedFailure, busy, modelNotReady }
         app.hideHUD = { [weak self] in self?.events.append("hideHUD") }
         app.hideHUDImmediately = { [weak self] in self?.events.append("hideHUDImmediately") }
         app.openResult = { [weak self] in self?.events.append("result") }
+        app.openScreenshotForEditing = { [weak self] url in self?.openedScreenshots.append(url) }
         app.openSettings = { preconditionFailure("No interaction case should need real settings") }
     }
 
@@ -720,7 +722,8 @@ enum ASRError: Error { case silence, isolatedFailure, busy, modelNotReady }
             scenario.app.retryFromHUD()
             try await waitFor("capture retry") { !scenario.app.busy }
             precondition(scenario.app.capture.calls == 2 && scenario.app.recorder.startCount == 0)
-            precondition(scenario.openedResults == 1 && scenario.app.result?.imageName == newImage.lastPathComponent)
+            precondition(scenario.openedResults == 0 && scenario.openedScreenshots == [newImage])
+            precondition(scenario.app.result?.imageName == newImage.lastPathComponent)
             precondition(scenario.app.isImageOnlyResult, "A new capture must open the image-only editor")
             let openedBeforeCompletion = scenario.openedResults
             scenario.app.completeScreenshotEditing()
@@ -729,6 +732,11 @@ enum ASRError: Error { case silence, isolatedFailure, busy, modelNotReady }
             precondition(scenario.app.status == "图片已复制，可直接粘贴。" && scenario.app.delivery.delivered.isEmpty)
             let receipt = scenario.app.hudSnapshot
             precondition(receipt.title == "图片已复制" && receipt.transcript.isEmpty && !receipt.canShowResult)
+            scenario.app.showResult()
+            precondition(scenario.openedResults == 1 && scenario.openedScreenshots == [newImage],
+                         "Latest Result must preview a stored screenshot without opening the editor")
+            scenario.app.editResultScreenshot()
+            precondition(scenario.openedResults == 1 && scenario.openedScreenshots == [newImage, newImage])
             scenario.app.shutdown()
         }
 
@@ -750,7 +758,8 @@ enum ASRError: Error { case silence, isolatedFailure, busy, modelNotReady }
         late.app.capture.completeHeld(with: staleImage)
         try await waitFor("late selection discarded") { late.app.capture.deleted.contains(staleImage) }
         precondition(late.app.result?.id == latestResultID && late.app.result?.imageName == latestImage.lastPathComponent)
-        precondition(late.openedResults == 1 && !FileManager.default.fileExists(atPath: staleImage.path))
+        precondition(late.openedResults == 0 && late.openedScreenshots == [latestImage])
+        precondition(!FileManager.default.fileExists(atPath: staleImage.path))
         late.app.shutdown()
 
         print("Interaction checks passed against production AppModel: immediate target tracking stop on cancellation, finish and recapture with a late delivery retained; sleep/session interruption and recovery with shortcut suspension preserved, live preview revisions, cancellation/reentry and final-only delivery, target-before-hide, voice/retry delivery, timed HUD dismissal and recording reentry, Always preview, explicit image annotation, capture cancellation/failures/retry, and cancelled late capture after reentry. Only isolated files and external-service substitutes used; no microphone, permissions, clipboard, Keychain or API calls.")

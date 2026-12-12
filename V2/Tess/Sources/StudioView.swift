@@ -155,8 +155,13 @@ struct StudioView: View {
                 }
             }
             Divider()
-            Button { app.openSettings?() } label: {
-                Label(app.tr("Tess 设置", "Tess Settings"), systemImage: "gearshape")
+            VStack(alignment: .leading, spacing: 13) {
+                Button { app.showResult() } label: {
+                    Label(app.tr("最近结果", "Latest result"), systemImage: "clock.arrow.circlepath")
+                }.disabled(app.busy)
+                Button { app.openSettings?() } label: {
+                    Label(app.tr("Tess 设置", "Tess Settings"), systemImage: "gearshape")
+                }
             }.buttonStyle(.plain).foregroundStyle(SettingsTheme.secondary)
         }.padding(.horizontal, 14).padding(.bottom, 19).background { SettingsSidebarBackdrop() }
     }
@@ -169,6 +174,9 @@ struct StudioView: View {
                     Divider()
                     ForEach(sorted) { doc in Button(name(doc)) { store.select(doc.id) } }
                 } label: { Image(systemName: "folder") }.menuStyle(.borderlessButton).fixedSize()
+                Button { app.showResult() } label: { Image(systemName: "clock.arrow.circlepath") }
+                    .accessibilityLabel(app.tr("最近结果", "Latest result"))
+                    .help(app.tr("打开最近结果", "Open latest result")).disabled(app.busy)
                 Button { app.openSettings?() } label: { Image(systemName: "gearshape") }
                     .accessibilityLabel(app.tr("设置", "Settings"))
                     .help(app.tr("打开设置", "Open Settings"))

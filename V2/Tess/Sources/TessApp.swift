@@ -18,7 +18,6 @@ enum TessApplication {
   private var statusItem: NSStatusItem!
   private var menuBarIcon: TessMenuBarIconHost?
   private var rewriteWindow: SelectionRewriteWindow?
-  private var resultWindow: NSWindow?
   private var screenshotWindow: ScreenshotWindow?
   private var screenshotDimmingWindows: [NSWindow] = []
   private var choosingScreenshotFile = false
@@ -27,7 +26,7 @@ enum TessApplication {
   #if TESS_INTERNAL_CHECKS
   private var hudPreviewWindow: NSWindow?
   #endif
-  private var returnToStudio = false
+  private var returnToWorkspace = false
   private var hud: HUDWindowController?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -76,22 +75,22 @@ enum TessApplication {
     }
     model.openSelectionRewrite = { [weak self] in self?.rewriteSelection() }
     model.openResult = { [weak self] in self?.openResult() }
+    model.openScreenshotForEditing = { [weak self] url in self?.openScreenshotEditor(url) }
     model.openStudio = { [weak self] in self?.presentStudio() }
     model.canEnterStudio = { [weak self] in self?.screenshotWindow == nil }
-    model.hideStudioForCapture = { [weak self] in
+    model.hideWorkspaceForCapture = { [weak self] in
       guard let self else { return }
-      self.returnToStudio = self.studioWindow?.isKeyWindow == true
-      if self.returnToStudio { self.studioWindow?.orderOut(nil) }
+      self.returnToWorkspace = self.studioWindow?.isKeyWindow == true
+      if self.returnToWorkspace { self.studioWindow?.orderOut(nil) }
     }
-    model.restoreStudioAfterCapture = { [weak self] in self?.resumeStudio() }
+    model.restoreWorkspaceAfterCapture = { [weak self] in self?.resumeWorkspace() }
     model.openSettings = { [weak self] in self?.openSettings() }
     model.showHUD = { [weak self] in self?.showHUD() }
     model.hideHUD = { [weak self] in self?.hud?.hide() }
     model.hideHUDImmediately = { [weak self] in self?.hud?.hide(immediately: true) }
     model.hideWindows = { [weak self] in
       guard let self else { return }
-      self.resultWindow?.orderOut(nil)
-      if self.model.showingWorkspaceSettings { self.studioWindow?.orderOut(nil) }
+      if self.model.workspacePage != .studio { self.studioWindow?.orderOut(nil) }
       self.closeScreenshotEditor()
     }
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -127,7 +126,7 @@ enum TessApplication {
       } else { openResult() }
       DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
         guard let self else { return }
-        let window = preview == "settings" ? self.studioWindow : ["hud", "capture-permission"].contains(preview) ? self.hud?.window : self.resultWindow
+        let window = ["hud", "capture-permission"].contains(preview) ? self.hud?.window : self.studioWindow
         if preview == "menubar", let button = self.statusItem.button {
           let center = NSPoint(x: button.frame.midX, y: button.frame.midY)
           precondition(button.hitTest(center) === button, "The animated icon must leave menu clicks on the original button")
@@ -300,15 +299,15 @@ enum TessApplication {
   @objc private func cancelSession() { model.cancel() }
   @objc private func showStudio() { model.showStudio() }
   @objc private func dictateToStudio() { model.toggleStudioVoice() }
-  private func resumeStudio() {
-    if returnToStudio { presentWorkspace() }
+  private func resumeWorkspace() {
+    if returnToWorkspace { presentWorkspace() }
   }
   private func presentStudio() {
-    model.showingWorkspaceSettings = false
+    model.workspacePage = .studio
     presentWorkspace()
   }
   private func presentWorkspace() {
-    returnToStudio = false
+    returnToWorkspace = false
     closeScreenshotEditor()
     let title = "Tess · " + model.tr("工作台", "Studio")
     if studioWindow == nil {
@@ -333,7 +332,7 @@ enum TessApplication {
     guard let window = notification.object as? NSWindow, window === studioWindow else { return }
     window.contentView = nil
     studioWindow = nil
-    returnToStudio = false
+    returnToWorkspace = false
   }
   @objc private func openSnippets() { model.showSettings(.snippets) }
   @objc private func openVocabulary() { model.showSettings(.vocabulary) }
@@ -362,21 +361,9 @@ enum TessApplication {
   @objc private func quit() { NSApplication.shared.terminate(nil) }
 
   @objc private func openResult() {
-    if !model.showingManualInput, model.isImageOnlyResult, let url = model.imageURL {
-      openScreenshotEditor(url)
-      return
-    }
-    closeScreenshotEditor()
-    if resultWindow == nil {
-      resultWindow = window(title: "Tess · " + model.tr("最近结果", "Latest result"), size: NSSize(width: 760, height: 690))
-      let view = NSHostingView(rootView: ResultView(app: model))
-      view.sizingOptions = []
-      resultWindow?.contentView = view
-      resultWindow?.setFrameAutosaveName("TessV2.Result")
-    }
-    resultWindow?.title = "Tess · " + model.tr("最近结果", "Latest result")
-    resultWindow?.makeKeyAndOrderFront(nil)
-    NSApplication.shared.activate(ignoringOtherApps: true)
+    guard !choosingScreenshotFile, model.phase != .capturing else { return }
+    model.workspacePage = .result
+    presentWorkspace()
   }
   private func openScreenshotEditor(_ url: URL) {
     if let window = screenshotWindow, window.representedURL == url {
@@ -386,12 +373,13 @@ enum TessApplication {
     }
     let placement = model.capture.placement.flatMap { $0.imageURL == url ? $0 : nil }
     hideScreenshotWindows()
-    resultWindow?.orderOut(nil)
     guard let screen = NSScreen.screens.first(where: { $0.frame == placement?.screenFrame })
       ?? NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else {
       model.capture.releaseScreenSnapshots()
       return
     }
+    returnToWorkspace = returnToWorkspace || studioWindow?.isKeyWindow == true
+    if returnToWorkspace { studioWindow?.orderOut(nil) }
     let selection: CGRect
     if let placement, placement.screenFrame == screen.frame {
       selection = placement.frame
@@ -423,7 +411,7 @@ enum TessApplication {
     let rect = CGRect(x: selection.minX - screen.frame.minX, y: screen.frame.maxY - selection.maxY,
                       width: selection.width, height: selection.height)
     let view = NSHostingView(rootView: ScreenshotEditorView(app: model, imageURL: url,
-      onComplete: { [weak self] in self?.model.completeScreenshotEditing(); self?.resumeStudio() },
+      onComplete: { [weak self] in self?.model.completeScreenshotEditing(); self?.resumeWorkspace() },
       onCancel: { [weak self] in self?.cancelScreenshotEditor() },
       selectionRect: rect, screenSize: screen.frame.size,
       background: placement?.screens.first(where: { $0.frame == screen.frame })?.image))
@@ -450,7 +438,7 @@ enum TessApplication {
   }
   private func cancelScreenshotEditor() {
     closeScreenshotEditor()
-    resumeStudio()
+    resumeWorkspace()
   }
 
   private func runScreenshotFilePanel(_ panel: NSSavePanel) -> NSApplication.ModalResponse {
@@ -488,8 +476,8 @@ enum TessApplication {
   }
 
   @objc private func openSettings() {
-    guard !choosingScreenshotFile else { return }
-    model.showingWorkspaceSettings = true
+    guard !choosingScreenshotFile, model.phase != .capturing else { return }
+    model.workspacePage = .settings
     presentWorkspace()
   }
   private struct WorkspaceView: View {
@@ -499,14 +487,17 @@ enum TessApplication {
       ZStack {
         // Keep the workspace alive so returning preserves its navigation and editor state.
         if app.preferences.completedOnboarding {
+          let isStudio = app.workspacePage == .studio
           StudioView(app: app)
-            .opacity(app.showingWorkspaceSettings ? 0 : 1)
-            .allowsHitTesting(!app.showingWorkspaceSettings)
-            .accessibilityHidden(app.showingWorkspaceSettings)
-            .disabled(app.showingWorkspaceSettings)
+            .opacity(isStudio ? 1 : 0)
+            .allowsHitTesting(isStudio)
+            .accessibilityHidden(!isStudio)
+            .disabled(!isStudio)
         }
-        if app.showingWorkspaceSettings {
+        if app.workspacePage == .settings {
           SettingsView(app: app, backToStudio: app.preferences.completedOnboarding ? { app.showStudio() } : nil)
+        } else if app.workspacePage == .result {
+          ResultView(app: app)
         }
       }
     }

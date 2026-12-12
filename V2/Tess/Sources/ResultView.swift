@@ -25,6 +25,8 @@ struct ResultView: View {
               LocalStorageNotice(app: app)
               if app.showingManualInput {
                 manualInput(height: max(175, proxy.size.height - 350))
+              } else if app.isImageOnlyResult {
+                screenshotCard
               } else if let item = app.result {
                 result(item, height: max(160, proxy.size.height - (item.imageName == nil ? 350 : 505)))
               } else {
@@ -38,7 +40,8 @@ struct ResultView: View {
           .scrollBounceBehavior(.basedOnSize)
           footer
         }
-        .padding(.horizontal, 28).padding(.bottom, 22).padding(.top, 42)
+        .frame(maxWidth: 1000).padding(.horizontal, 28).padding(.bottom, 22).padding(.top, 26)
+        .frame(maxWidth: .infinity)
       }
       .background(SettingsWindowBackdrop().ignoresSafeArea())
       .foregroundStyle(SettingsTheme.foreground)
@@ -93,7 +96,10 @@ struct ResultView: View {
 
   private var header: some View {
     HStack(spacing: 12) {
-      TessAvatar(size: 42)
+      Button { app.showStudio() } label: {
+        Label(app.tr("返回工作台", "Back to Studio"), systemImage: "chevron.left")
+      }
+      Divider().frame(height: 28)
       VStack(alignment: .leading, spacing: 4) {
         Text(app.showingManualInput ? app.tr("文字草稿", "Text draft") : app.tr("最近结果", "Latest result"))
           .font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
@@ -107,7 +113,8 @@ struct ResultView: View {
             Text(app.tr("本机暂存 24 小时", "Kept locally for 24 hours"))
           }.font(.caption).foregroundStyle(SettingsTheme.secondary)
         } else {
-          TessWordmark(size: 17).foregroundStyle(SettingsTheme.secondary)
+          Text(app.tr("查看、修改或复制上一次结果", "Review, edit or copy the latest result"))
+            .font(.caption).foregroundStyle(SettingsTheme.secondary)
         }
       }
       Spacer(minLength: 4)
@@ -352,15 +359,26 @@ struct ResultView: View {
 
   @ViewBuilder private var screenshotCard: some View {
     if let url = app.imageURL, let image = NSImage(contentsOf: url) {
-        HStack(spacing: 16) {
-          Image(nsImage: image).resizable().scaledToFit().frame(width: 170, height: 115)
+        let imageOnly = app.isImageOnlyResult
+        let layout = imageOnly ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16)) : AnyLayout(HStackLayout(spacing: 16))
+        layout {
+          Image(nsImage: image).resizable().scaledToFit()
+            .frame(width: imageOnly ? nil : 170, height: imageOnly ? nil : 115)
+            .frame(maxWidth: imageOnly ? .infinity : 170, maxHeight: imageOnly ? 370 : 115)
+            .id(app.capture.imageRevision)
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .accessibilityLabel(app.tr("选区截图预览", "Selection screenshot preview"))
           VStack(alignment: .leading, spacing: 9) {
             Text(app.tr("选区截图", "Selection screenshot")).font(.headline)
-            Text(app.tr("图片仅在本机暂存。先粘贴图片，再复制文字。", "Stored locally. Paste the image before copying the text."))
+            Text(imageOnly
+                 ? app.tr("可继续裁剪和标注，或直接复制、保存。", "Keep cropping and annotating, or copy and save the image.")
+                 : app.tr("图片仅在本机暂存。先粘贴图片，再复制文字。", "Stored locally. Paste the image before copying the text."))
               .font(.caption).foregroundStyle(SettingsTheme.secondary)
             HStack {
+              if imageOnly {
+                Button(app.tr("编辑截图", "Edit screenshot")) { app.editResultScreenshot() }
+                Button(app.tr("添加语音说明", "Add voice note")) { app.startRecording(attachingToScreenshot: true) }
+              }
               Button(app.tr("复制图片", "Copy image")) { app.status = app.capture.copyImage(url) ? app.tr("已复制图片，请在目标应用粘贴并确认。", "Image copied. Paste and confirm in the destination app.") : app.tr("图片复制失败", "Image copy failed") }
               Button(app.tr("保存 PNG", "Save PNG")) {
                 if let saved = app.capture.saveImage(url) {
@@ -376,7 +394,7 @@ struct ResultView: View {
       VStack(alignment: .leading, spacing: 10) {
         Label(app.tr("截图暂时无法读取", "Screenshot unavailable"), systemImage: "photo.badge.exclamationmark")
           .font(.headline)
-        Text(app.tr("文字仍可查看和复制。请重新截图，或移除这张图片。", "Your text is still available to review and copy. Retake the screenshot or remove the image."))
+        Text(app.tr("请重新截图，或移除这张图片。", "Retake the screenshot or remove the image."))
           .font(.caption).foregroundStyle(SettingsTheme.secondary)
         HStack {
           Button(app.tr("重新截图", "Retake")) { app.takeScreenshot() }
