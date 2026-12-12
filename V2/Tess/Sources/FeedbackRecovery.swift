@@ -18,6 +18,29 @@ enum FeedbackRecovery {
       .appendingPathComponent("FeedbackDrafts", isDirectory: true))
   }
 
+  static func saveLatestCapture(_ session: FeedbackSession) -> String? {
+    let app = session.app
+    let document = session.document
+    guard let source = document.source, let url = app.imageURL, url.lastPathComponent == source.name else { return nil }
+    guard source.matches(url) else {
+      return session.tr("最近截图已变化，未覆盖。请从最近结果重新标注。", "The capture changed. Reopen the latest result to edit it.")
+    }
+    do {
+      let image = try FeedbackOutput.redactedCrop(base: session.base, document: document)
+      let sx = source.frame.width / CGFloat(session.base.width)
+      let sy = source.frame.height / CGFloat(session.base.height)
+      let frame = CGRect(x: source.frame.minX + document.crop.minX * sx, y: source.frame.maxY - document.crop.maxY * sy,
+                         width: document.crop.width * sx, height: document.crop.height * sy)
+      let bitmap = NSBitmapImageRep(cgImage: image)
+      bitmap.size = frame.size
+      let target = ScreenshotSelection(image: image, frame: frame, screenFrame: app.capture.placement?.screenFrame ?? .zero)
+      guard let png = bitmap.representation(using: .png, properties: [:]),
+            app.capture.replaceImage(at: url, pngData: png, selection: target) else { throw CocoaError(.fileWriteUnknown) }
+      session.captureSaved(png)
+      return nil
+    } catch { return session.tr("未能保存最近截图，请重试。", "Could not save the latest capture. Try again.") }
+  }
+
   static func startExpiry(app: AppModel) {
     expiry?.cancel()
     let drafts = store(app)
@@ -79,7 +102,7 @@ private struct FeedbackDraftBrowser: View {
           Divider()
           HSplitView {
             FeedbackCanvas(session: session).frame(minWidth: 260, maxWidth: .infinity, maxHeight: .infinity)
-            FeedbackPanel(session: session).frame(minWidth: 300, idealWidth: 340, maxWidth: 450)
+            FeedbackPanel(session: session, saveCapture: { FeedbackRecovery.saveLatestCapture(session) }).frame(minWidth: 300, idealWidth: 340, maxWidth: 450)
           }
         }
       } else {

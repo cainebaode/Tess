@@ -27,8 +27,13 @@ enum TextMode { case raw, custom1, custom2 }
     }
     precondition(ShortcutBinding(keyCode: 6, modifiers: UInt32(cmdKey | shiftKey)).validationError != nil)
     precondition(ShortcutBinding(keyCode: 9, modifiers: UInt32(cmdKey | optionKey | shiftKey)).validationError != nil)
-    for binding in [ShortcutAction.screenshot.defaults, ShortcutAction.result.defaults, ShortcutBinding.legacyRecord] {
+    for binding in [ShortcutAction.screenshot.defaults, ShortcutAction.result.defaults, ShortcutBinding.legacyRecord,
+                    ShortcutAction.studio.defaults, ShortcutAction.studioVoice.defaults] {
       precondition(binding.validationError == nil)
+    }
+    for action in ShortcutAction.studioActions {
+      precondition(action.recordMode == nil && !action.defaults.isFn)
+      precondition(ShortcutAction.allCases.filter { $0.defaults == action.defaults } == [action])
     }
     for binding in [ShortcutBinding(keyCode: 0, modifiers: 0),
                     ShortcutBinding(keyCode: 53, modifiers: UInt32(optionKey)),

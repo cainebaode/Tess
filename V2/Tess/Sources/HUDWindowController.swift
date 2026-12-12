@@ -122,7 +122,8 @@ private struct LiveHUD: View {
               if app.busy || app.hudFeedback == .failed { app.cancel() } else { app.hideHUD?() }
             },
             onRetry: { app.retryFromHUD() },
-            onResult: { app.hideHUD?(); app.showResult() }, onConfirm: { app.confirmInsertion() },
+            onResult: { app.hideHUD?(); if app.hudSnapshot.studio { app.showStudio() } else { app.showResult() } },
+            onConfirm: { app.confirmInsertion() },
             onSettings: { app.openScreenCaptureSettings() }, onUseOriginal: { app.useOriginal() },
             isVisible: visibility.visible, cardWidth: visibility.cardWidth, transcriptHeight: visibility.transcriptHeight)
       .onHover { pointerInside = $0 }

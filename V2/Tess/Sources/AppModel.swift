@@ -44,6 +44,19 @@ enum SessionPhase: Equatable {
   var openSelectionRewrite: (() -> Void)?
   var openResult: (() -> Void)?
   var openSettings: (() -> Void)?
+  let studio: StudioStore
+  var openStudio: (() -> Void)?
+  var canEnterStudio: (() -> Bool)?
+  var hideStudioForCapture: (() -> Void)?
+  var restoreStudioAfterCapture: (() -> Void)?
+  struct StudioTake {
+    let documentID: UUID?
+    let replacing: StudioBlock?
+  }
+  private var studioTake: StudioTake?
+  var unsavedTake: String?
+  var studioEditorDirty = false
+  var recordingToStudio: Bool { busy && studioTake != nil && captureFailure == nil }
   var showHUD: (() -> Void)?
   @ObservationIgnored var isReadingHUD = false
   var hideHUD: (() -> Void)?
@@ -92,6 +105,7 @@ enum SessionPhase: Equatable {
   @ObservationIgnored private var recordKeyGesture = RecordKeyGesture()
   @ObservationIgnored private var activeRecordAction: ShortcutAction?
   var canRetryTranscription: Bool { retryAudio != nil && !busy }
+  var canRetryStudioTake: Bool { canRetryTranscription && studioTake != nil }
 
   var result: SavedResult? { draft ?? recent }
   var isImageOnlyResult: Bool {
@@ -104,6 +118,11 @@ enum SessionPhase: Equatable {
   var activeMode: TextMode { busy ? (snapshot?.textMode ?? preferences.textMode) : preferences.textMode }
   var activeRecognitionLanguage: String { snapshot?.recognitionLanguage ?? preferences.recognitionLanguage }
   private var recordingHint: String {
+    if studioTake != nil {
+      let key = preferences.activeBindings[.studioVoice]?.label
+      return key.map { tr("再按 \($0) 结束 · Esc 取消", "Press \($0) to finish · Esc cancels") }
+        ?? tr("点击停止，保存到工作台 · Esc 取消", "Stop to save to Studio · Esc cancels")
+    }
     guard activeRecordAction != nil else { return tr("说完后点击停止 · Esc 取消", "Press Stop when done · Esc cancels") }
     let settings = snapshot ?? preferences
     if recordingLatched || !settings.holdToRecord {
@@ -125,7 +144,7 @@ enum SessionPhase: Equatable {
       state = .preparing; title = status
       detail = tr("就绪后即可说话 · Esc 取消", "Speak when ready · Esc cancels")
     case .recording:
-      state = .recording; title = tr("正在听", "Listening")
+      state = .recording; title = studioTake == nil ? tr("正在听", "Listening") : tr("口述到工作台", "Dictating to Studio")
       detail = liveTranscriptionUnavailable
         ? tr("实时转录暂不可用，录音仍在继续；结束后识别完整内容。", "Live preview unavailable. Recording continues; the full audio will be transcribed when you stop.")
         : recorder.elapsed >= 270 ? status : recordingHint
@@ -151,24 +170,25 @@ enum SessionPhase: Equatable {
       case .copied: title = tr("已复制文字", "Text copied")
       case .failed: title = tr("暂时未能完成", "Couldn’t finish")
       case .cancelled: title = tr("已取消", "Cancelled")
-      default: title = tr("文字已准备好", "Text is ready")
+      default: title = studioTake == nil ? tr("文字已准备好", "Text is ready") : tr("已加入工作台", "Saved to Studio")
       } }
       detail = status
     }
     return HUDSnapshot(phase: state, title: title, subtitle: detail,
-                       mode: captureFailure == nil ? modeTitle(snapshot?.textMode ?? .raw, settings: snapshot) : "",
+                       mode: captureFailure != nil ? "" : studioTake != nil ? tr("仅本机", "Local") : modeTitle(snapshot?.textMode ?? .raw, settings: snapshot),
                        elapsed: recorder.elapsed, levels: recorder.levelHistory, isSilent: recorder.isQuiet,
-                       canRetry: state == .failed, isEnglish: !preferences.language.usesChinese,
+                       canRetry: state == .failed && (studioTake == nil || unsavedTake == nil), isEnglish: !preferences.language.usesChinese,
                        includesEditing: (snapshot?.textMode ?? preferences.textMode) != .raw
                          || snapshot?.correctsContext(for: snapshot?.textMode ?? .raw) == true,
-                       canShowResult: captureFailure == nil && result != nil,
+                       canShowResult: captureFailure == nil && (studioTake != nil || result != nil),
                        confirmTitle: target == nil ? tr("确认位置", "Confirm destination") : tr("确认粘贴", "Confirm paste"),
                        retryTitle: captureFailure != nil ? tr("重试截图", "Retry capture") : canRetryTranscription ? tr("重试识别", "Retry") : tr("再试一次", "Try again"),
                        settingsTitle: captureFailure == .permissionRequired ? tr("打开设置", "Open Settings") : nil,
                        transcript: captureFailure == nil && (phase != .idle || hudFeedback != .cancelled) ? liveTranscript : "",
                        sessionID: sessionID, hasHeardSpeech: heardSpeech,
                        canUseOriginal: isTextProcessing && draft?.original.isEmpty == false,
-                       livePreviewUnavailable: liveTranscriptionUnavailable, fixedBrandColor: preferences.fixedBrandColor == true)
+                       livePreviewUnavailable: liveTranscriptionUnavailable, fixedBrandColor: preferences.fixedBrandColor == true,
+                       studio: studioTake != nil && captureFailure == nil)
   }
   var selectedTargetName: String? { target?.applicationName }
   var imageURL: URL? {
@@ -193,6 +213,7 @@ enum SessionPhase: Equatable {
     if case .value(let value) = store.read(AppPreferences.self, name: "preferences.json") { loadedPreferences = value }
     loadedPreferences.migrate()
     preferences = loadedPreferences
+    studio = StudioStore(directory: directory, chinese: loadedPreferences.language.usesChinese)
     if case .value(let projects) = store.read(VocabularyProjects.self, name: Self.projectsFile, validating: \.isValid) {
       vocabularyProjects = projects
     }
@@ -228,13 +249,15 @@ enum SessionPhase: Equatable {
     cleanupTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
       Task { @MainActor in self?.cleanupExpired() }
     }
-    hotkeys.register(preferences.bindings)
+    hotkeys.register(preferences.activeBindings)
     hotkeys.onPress = { [weak self] action, time in
       guard let self else { return }
       switch action {
       case .record, .custom1, .custom2:
         self.handleRecordKey(action, pressed: true, at: time)
       case .rewriteSelection: self.openSelectionRewrite?()
+      case .studio: if self.canEnterStudio?() != false { self.showStudio() }
+      case .studioVoice: self.toggleStudioVoice()
       case .screenshot: self.takeScreenshot()
       case .result: self.showResult()
       case .recordLight, .recordList, .recordPolish: break
@@ -282,6 +305,7 @@ enum SessionPhase: Equatable {
       ?? tr(mode.title, mode.englishTitle)
   }
   func savePreferences() {
+    studio.chinese = preferences.language.usesChinese
     if configurations.current?.testStatus != .passed { preferences.textMode = .raw }
     preferences.asrModel = asr.selectedModel
     preferences.microphoneID = recorder.selectedDeviceID
@@ -341,25 +365,76 @@ enum SessionPhase: Equatable {
       hotkeys.lastError = tr("基础语音输入固定使用 Fn。", "Basic dictation always uses Fn.")
       return false
     }
-    if let binding, preferences.bindings.contains(where: { $0.key != action && $0.value == binding }) {
+    if let binding, preferences.activeBindings.contains(where: { $0.key != action && $0.value == binding }) {
       hotkeys.lastError = tr("与 Tess 的其他快捷键重复。", "This shortcut is already used by Tess.")
       return false
     }
-    let old = preferences.bindings[action]
+    let old = preferences.activeBindings[action]
     guard hotkeys.set(action, binding: binding) else {
       let error = hotkeys.lastError
       _ = hotkeys.set(action, binding: old)
       hotkeys.lastError = error
       return false
     }
-    preferences.bindings[action] = binding
+    preferences.assign(binding, to: action)
     savePreferences()
     return true
   }
   func showResult() { cleanupExpired(); showingManualInput = false; openResult?() }
   func showSettings(_ section: SettingsSection) { settingsSection = section; openSettings?() }
 
+  func showStudio() {
+    guard preferences.completedOnboarding else { openResult?(); return }
+    guard phase != .capturing else { return }
+    openStudio?()
+  }
+
+  @discardableResult func addToStudio(kind: StudioBlock.Kind, text: String, image: CGImage? = nil) -> Bool {
+    guard !busy, preferences.completedOnboarding, studio.append(kind: kind, text: text, image: image) else { return false }
+    // Let the initiating screenshot or result editor finish its button action.
+    Task { @MainActor [weak self] in self?.showStudio() }
+    return true
+  }
+
+  func toggleStudioVoice(replacing block: StudioBlock? = nil) {
+    if recordingToStudio {
+      if isRecording { stopRecording() }
+      else if phase == .loading { cancel() }
+      return
+    }
+    guard !busy, activePanelDictation == nil, canEnterStudio?() != false else { return }
+    guard preferences.completedOnboarding else { openResult?(); return }
+    guard unsavedTake == nil else { showStudio(); return }
+    startRecording(studioTake: StudioTake(documentID: studio.selectedID, replacing: block))
+  }
+
+  // Studio dictation never targets an outside app, expands a command, calls
+  // a text service or overwrites the independent latest result.
+  private func saveStudioTake(_ text: String, to take: StudioTake) {
+    let saved: Bool
+    if studio.selectedID != take.documentID {
+      saved = false
+    } else if let old = take.replacing {
+      if let index = studio.selected?.blocks.firstIndex(of: old), old.kind == .voice {
+        saved = studio.update { $0.blocks[index].text = text }
+      } else { saved = false }
+    } else {
+      saved = studio.append(kind: .voice, text: text)
+    }
+    if saved && studio.flush() {
+      let name = studio.selected?.title ?? ""
+      finish(name.isEmpty ? tr("已保存一段口述", "Voice note saved") : String(name.prefix(48)),
+             showResult: false, showStatus: true)
+    } else {
+      if !saved { unsavedTake = text }
+      finish(tr("请在工作台确认这段文字。", "Review this recording in Studio."),
+             showResult: false, feedback: .failed)
+      showStudio()
+    }
+  }
+
   private func handleRecordKey(_ shortcut: ShortcutAction, pressed: Bool, at time: TimeInterval) {
+    if recordingToStudio { if pressed { showHUD?() }; return }
     guard pressed || activeRecordAction == shortcut else { return }
     let settings = busy ? (snapshot ?? preferences) : preferences
     let automatic = settings.bindings[activeRecordAction ?? shortcut]?.isFn == true
@@ -379,7 +454,8 @@ enum SessionPhase: Equatable {
     }
   }
 
-  func startRecording(mode: TextMode? = nil, attachingToScreenshot: Bool = false, localPreview: Bool = false) {
+  func startRecording(mode: TextMode? = nil, attachingToScreenshot: Bool = false, localPreview: Bool = false,
+                      studioTake take: StudioTake? = nil) {
     guard activePanelDictation == nil else { return }
     guard !busy else { if phase != .capturing { showHUD?() }; return }
     stopSpeechObservation()
@@ -409,6 +485,7 @@ enum SessionPhase: Equatable {
       showSettings(.speech)
       return
     }
+    studioTake = take
     isLocalPreview = localPreview
     isPracticing = practicing
     let id = UUID()
@@ -418,16 +495,16 @@ enum SessionPhase: Equatable {
     hudFeedback = .preparing
     retryAudio = nil; retryExpiry?.cancel()
     sessionID = id
-    showingManualInput = false
+    if take == nil { showingManualInput = false }
     sessionImageName = attachingToScreenshot ? result?.imageName : nil
     let binding = activeRecordAction.flatMap { preferences.bindings[$0] }
-    target = !localPreview && !isPracticing && sessionImageName == nil
+    target = take == nil && !localPreview && !isPracticing && sessionImageName == nil
       ? delivery.captureTarget(compatibilityShortcut: binding.map { ($0.keyCode, $0.modifiers) }) : nil
     hudScreenID = target?.screenID
-    if !isPracticing { hideWindows?() }
+    if !isPracticing && take == nil { hideWindows?() }
     snapshot = preferences
     snapshot?.speechVocabulary = currentVocabulary
-    recordingSnippets = selectedMode == .raw && !localPreview && !practicing && !attachingToScreenshot ? snippets : []
+    recordingSnippets = take == nil && selectedMode == .raw && !localPreview && !practicing && !attachingToScreenshot ? snippets : []
     snapshot?.textMode = selectedMode
     snapshot?.asrModel = asr.selectedModel
     speechTargetID = target?.applicationID
@@ -436,9 +513,9 @@ enum SessionPhase: Equatable {
       learningEnabled: preferences.speechLearningEnabled == true, memories: speechMemories,
       applicationID: speechTargetID, supportsHints: asr.selectedModel != .whisper)
     speechPromptOmittedCount = speechPrompt.omittedCount
-    if practicing || localPreview { snapshot?.contextCorrectionModes = [] }
+    if practicing || localPreview || take != nil { snapshot?.contextCorrectionModes = [] }
     if localPreview { snapshot?.alwaysPreview = true }
-    snapshotConfig = configurations.current.flatMap { $0.testStatus == .passed ? $0 : nil }
+    snapshotConfig = take == nil ? configurations.current.flatMap { $0.testStatus == .passed ? $0 : nil } : nil
     snapshotKey = nil
     if selectedMode != .raw || snapshot?.correctsContext(for: selectedMode) == true, let configuration = snapshotConfig {
       snapshotKey = try? configurations.apiKey(for: configuration)
@@ -555,6 +632,7 @@ enum SessionPhase: Equatable {
         guard !original.isEmpty else { self.finish(self.tr("未取得有效转写。", "No transcript was produced."), showResult: false, feedback: .failed); return }
         self.liveTranscript = original
         self.retryAudio = nil; self.retryExpiry?.cancel()
+        if let take = self.studioTake { self.saveStudioTake(original, to: take); return }
         if self.isPracticing {
           self.practiceTranscript = original
           self.preferences.onboardingPracticePassed = true
@@ -580,10 +658,10 @@ enum SessionPhase: Equatable {
     statusHUDTask?.cancel()
     captureFailure = nil
     let id = UUID(); sessionID = id
-    target = !isLocalPreview && sessionImageName == nil ? delivery.captureTarget() : nil
+    target = studioTake == nil && !isLocalPreview && sessionImageName == nil ? delivery.captureTarget() : nil
     hudScreenID = target?.screenID
-    hideWindows?()
-    showingManualInput = false
+    if studioTake == nil { hideWindows?() }
+    if studioTake == nil { showingManualInput = false }
     phase = .transcribing
     status = tr("正在重试识别…", "Retrying transcription…")
     hotkeys.enableEscape(true); showHUD?()
@@ -599,6 +677,7 @@ enum SessionPhase: Equatable {
         guard !original.isEmpty else { throw ASRError.silence }
         self.liveTranscript = original
         self.retryAudio = nil; self.retryExpiry?.cancel()
+        if let take = self.studioTake { self.saveStudioTake(original, to: take); return }
         self.replaceDraft(SavedResult(original: original, output: original, imageName: self.sessionImageName,
                                       mode: self.snapshot?.textMode ?? .raw, origin: self.sessionImageName == nil ? "voice" : "screenshot"))
         guard self.persistResult() else { self.finish(self.status, showResult: true, feedback: .failed); return }
@@ -614,6 +693,10 @@ enum SessionPhase: Equatable {
     guard !busy else { return }
     if captureFailure != nil { takeScreenshot() }
     else if canRetryTranscription { retryTranscription() }
+    else if let take = studioTake {
+      if take.documentID == studio.selectedID { toggleStudioVoice(replacing: take.replacing) }
+      else { showStudio() }
+    }
     else { startRecording(mode: snapshot?.textMode, attachingToScreenshot: sessionImageName != nil, localPreview: isLocalPreview) }
   }
 
@@ -644,6 +727,7 @@ enum SessionPhase: Equatable {
   }
 
   private func beginProcessing() {
+    studioTake = nil
     captureFailure = nil
     liveTranscript = draft?.original ?? ""
     retryAudio = nil; retryExpiry?.cancel()
@@ -938,6 +1022,8 @@ enum SessionPhase: Equatable {
   }
   func insertManually(_ textOverride: String? = nil) {
     guard !busy, let text = textOverride ?? result?.output, !text.isEmpty else { return }
+    studioTake = nil
+    retryAudio = nil; retryExpiry?.cancel()
     statusHUDTask?.cancel()
     captureFailure = nil
     phase = .selectingTarget
@@ -974,7 +1060,10 @@ enum SessionPhase: Equatable {
     statusHUDTask?.cancel()
     captureFailure = nil
     phase = .capturing
+    studioTake = nil
+    retryAudio = nil; retryExpiry?.cancel()
     let id = UUID(); sessionID = id
+    hideStudioForCapture?()
     hideWindows?(); hideHUDImmediately?()
     task = Task { [weak self] in
       guard let self else { return }
@@ -984,6 +1073,7 @@ enum SessionPhase: Equatable {
           self.finishCaptureFailure(failure)
         } else {
           self.finish(self.tr("已取消截图", "Screenshot cancelled"), showResult: false)
+          self.restoreStudioAfterCapture?()
         }
         return
       }
@@ -1006,6 +1096,7 @@ enum SessionPhase: Equatable {
     dismissFeedback(after: 1.35)
   }
   func finishCaptureFailure(_ failure: CaptureService.Failure) {
+    restoreStudioAfterCapture?()
     captureFailure = failure
     let message = failure == .permissionRequired
       ? tr("在系统设置中允许 Tess 录制屏幕后重试。若已开启，请退出并重新打开 Tess。", "Allow Tess to record the screen in System Settings, then retry. If already enabled, quit and reopen Tess.")
@@ -1051,6 +1142,7 @@ enum SessionPhase: Equatable {
     statusHUDTask?.cancel()
     captureFailure = nil
     guard busy else { hideHUD?(); return }
+    let wasCapturing = phase == .capturing
     sessionID = nil; task?.cancel(); task = nil
     stopLiveTranscription()
     liveTranscript = ""
@@ -1065,9 +1157,11 @@ enum SessionPhase: Equatable {
     hotkeys.enableEscape(false); persistResult()
     showHUD?()
     dismissFeedback(after: 0.8)
+    if wasCapturing { restoreStudioAfterCapture?() }
   }
-  func shutdown() { activePanelDictation?.cancel(); cancel(); retryAudio = nil; retryExpiry?.cancel(); savePreferences(); persistResult(); hotkeys.suspend() }
+  func shutdown() { _ = studio.flush(); activePanelDictation?.cancel(); cancel(); retryAudio = nil; retryExpiry?.cancel(); savePreferences(); persistResult(); hotkeys.suspend() }
   func clearTemporaryContent() {
+    studioTake = nil
     var workspaceCleared = true
     activePanelDictation?.cancel()
     do { try onClearWorkspaceDrafts?() } catch { workspaceCleared = false }

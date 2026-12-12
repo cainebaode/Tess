@@ -18,7 +18,7 @@ final class FeedbackSession {
   var pendingCrop: CGRect?
   var pendingOutput: FeedbackOutput?
   var previewMode: PreviewMode = .copy
-  enum PreviewMode { case copy, export }
+  enum PreviewMode { case copy, export, studio }
 
   private var undoStack: [FeedbackDocument] = []
   private var redoStack: [FeedbackDocument] = []
@@ -33,11 +33,12 @@ final class FeedbackSession {
   private static var openSessions: [UUID: Reference] = [:]
   static func existing(_ id: UUID) -> FeedbackSession? { openSessions[id]?.value }
 
-  init(image: CGImage, app: AppModel, restored: FeedbackDocument? = nil) {
+  init(image: CGImage, app: AppModel, restored: FeedbackDocument? = nil, source: FeedbackDocument.Source? = nil) {
     self.app = app
     base = image
     voice = app.makePanelDictation()
-    let initial = restored ?? FeedbackDocument(size: CGSize(width: image.width, height: image.height))
+    var initial = restored ?? FeedbackDocument(size: CGSize(width: image.width, height: image.height))
+    if restored == nil { initial.source = source }
     document = initial
     cropped = image.cropping(to: initial.crop) ?? image
     selected = document.notes.first?.id
@@ -79,12 +80,22 @@ final class FeedbackSession {
 
   private func apply(_ next: FeedbackDocument) {
     if next.crop != document.crop { cropped = base.cropping(to: next.crop) ?? base }
+    let source = document.source
     document = next
+    document.source = source
     if !document.notes.contains(where: { $0.id == selected }) { selected = nil }
     pendingOutput = nil
     notice = nil
     do { try draftStore.save(next, base: base) }
     catch { notice = tr("草稿保存失败，请先导出。", "Draft could not be saved. Export a copy.") }
+  }
+
+  func captureSaved(_ png: Data) {
+    guard !unusable, document.source != nil else { return }
+    document.source?.saved(png)
+    guard canUndo || canRedo || !document.notes.isEmpty || !document.covers.isEmpty else { return }
+    do { try draftStore.save(document, base: base) }
+    catch { notice = tr("未能更新反馈草稿。", "Could not update the feedback draft.") }
   }
 
   func undo() {
@@ -106,7 +117,9 @@ final class FeedbackSession {
       try draftStore.clear(document.id)
       cancelVoice()
       Self.openSessions[document.id] = nil
+      let source = document.source
       document = FeedbackDocument(size: CGSize(width: base.width, height: base.height))
+      document.source = source
       Self.openSessions[document.id] = Reference(self)
       cropped = base
       selected = nil; undoStack = []; redoStack = []; typingID = nil

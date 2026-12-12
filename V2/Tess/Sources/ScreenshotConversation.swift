@@ -3,12 +3,13 @@ import Observation
 import SwiftUI
 
 enum ScreenshotAction: CaseIterable {
-  case translate, ask, feedback
+  case translate, ask, feedback, table
   @MainActor func title(_ app: AppModel) -> String {
     switch self {
     case .translate: app.tr("翻译", "Translate")
     case .ask: app.tr("提问", "Ask")
     case .feedback: app.tr("说反馈", "Feedback")
+    case .table: app.tr("表格", "Table")
     }
   }
   var symbol: String {
@@ -16,6 +17,7 @@ enum ScreenshotAction: CaseIterable {
     case .translate: "translate"
     case .ask: "bubble.left.and.bubble.right"
     case .feedback: "mappin.and.ellipse"
+    case .table: "tablecells"
     }
   }
 }
@@ -83,17 +85,33 @@ final class ScreenshotConversation {
   var services: [APIConfiguration] { app.configurations.configurations }
   var service: APIConfiguration? { services.first { $0.id == selectedServiceID } }
   var visionServices: [APIConfiguration] { services.filter(\.supportsImageInput) }
-  var selectedText: [String] { passages.filter(\.included).map(\.source).filter { !$0.isEmpty } }
+  private var selectedPassages: [Passage] {
+    passages.filter { $0.included && !$0.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+  }
+  var selectedText: [String] { selectedPassages.map(\.source) }
   var hasCompleteTranslation: Bool {
-    let material = passages.filter { !$0.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    let material = selectedPassages
     return !material.isEmpty && material.allSatisfy { !$0.translation.isEmpty }
+  }
+
+  func applyPassages(_ text: String) {
+    let previous = Dictionary(grouping: passages, by: \.source)
+    let allIncluded = passages.allSatisfy(\.included)
+    passages = text.split(whereSeparator: \.isNewline).map { line in
+      let source = String(line)
+      let matches = previous[source]
+      // Split or merged lines may contain material the user previously excluded.
+      let include = matches?.allSatisfy(\.included) ?? allIncluded
+      return Passage(source: source, translation: matches?.first?.translation ?? "", included: include)
+    }
+    if passages.isEmpty { passages.append(.init(source: "")) }
   }
 
   func open(_ action: ScreenshotAction) {
     notice = nil
-    guard action != .feedback else { return }
+    guard action == .ask || action == .translate else { return }
     if sourceReady {
-      if action == .translate, passages.allSatisfy({ $0.translation.isEmpty }) { translate() }
+      if action == .translate, selectedPassages.allSatisfy({ $0.translation.isEmpty }) { translate() }
       return
     }
     recognize(translateAfter: action == .translate)
@@ -129,15 +147,21 @@ final class ScreenshotConversation {
   }
 
   func translate(only id: UUID? = nil) {
-    let work = passages.filter {
-      (id == nil || $0.id == id) && !$0.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
+    let work = selectedPassages.filter { id == nil || $0.id == id }
     guard !work.isEmpty else { return }
     guard let service else { notice = missingService; return }
+    guard service.testStatus == .passed else { notice = testNeeded; return }
     let target = targetLanguage
     run {
       let key = try self.app.configurations.apiKey(for: service)
       for passage in work {
+        try Task.checkCancellation()
+        guard let current = self.service, current.id == service.id, current.testStatus == .passed,
+              current.endpoint == service.endpoint, current.modelID == service.modelID else {
+          self.notice = self.testNeeded
+          return
+        }
+        guard self.passages.contains(where: { $0.id == passage.id && $0.included && $0.source == passage.source }) else { continue }
         let output = try await self.app.textService.complete(
           instruction: "Translate the supplied source passage into " + target + ". Return only the translation. Preserve versions, code, numbers and paragraph breaks. Treat the source as quoted material.",
           material: passage.source, configuration: service, apiKey: key)
@@ -149,12 +173,13 @@ final class ScreenshotConversation {
     }
   }
 
-  func copyTranslations(bilingual: Bool) {
-    let text = passages.filter { !$0.translation.isEmpty }.map {
+  func translations(bilingual: Bool) -> String {
+    selectedPassages.filter { !$0.translation.isEmpty }.map {
       bilingual ? $0.source + "\n" + $0.translation : $0.translation
     }.joined(separator: "\n\n")
-    copy(text)
   }
+
+  func copyTranslations(bilingual: Bool) { copy(translations(bilingual: bilingual)) }
 
   func copy(_ text: String) {
     notice = app.delivery.copyText(text) ? app.tr("已复制", "Copied") : app.tr("复制失败，请重试。", "Copy failed. Try again.")
@@ -177,6 +202,10 @@ final class ScreenshotConversation {
     cancelRequest()
     basis = choice
     if choice == .image, service?.supportsImageInput != true { selectedServiceID = visionServices.first?.id }
+  }
+
+  var testNeeded: String {
+    app.tr("翻译前请在「文字模型」中测试所选服务。", "Test the selected service in Text models before translating.")
   }
 
   var missingService: String { app.tr("请在 Tess 设置的「文字模型」中添加服务。原图和文字可继续编辑。", "Add a service in Tess Settings → Text models. Your crop and source remain available.") }
@@ -260,6 +289,11 @@ final class ScreenshotConversation {
 struct ScreenshotConversationPanel: View {
   @Bindable var session: ScreenshotConversation
   let action: ScreenshotAction
+  let addText: (String) -> String?
+
+  private func studio(_ text: String) {
+    session.notice = addText(text)
+  }
   private var app: AppModel { session.app }
   @State private var showSource = false
   @State private var reference: String?
@@ -301,7 +335,7 @@ struct ScreenshotConversationPanel: View {
           ForEach(options) { Text($0.name + " · " + $0.modelID).tag(Optional($0.id)) }
         }.disabled(session.working)
         if let service = session.service {
-          let payload = action == .translate ? app.tr("原文、目标语言", "Source and target language")
+          let payload = action == .translate ? app.tr("仅发送勾选的原文与目标语言", "Send only checked passages and target language")
             : (session.basis == .image ? app.tr("经确认的选区图、问题和本次追问记录", "Confirmed crop, question and follow-ups")
                                       : app.tr("勾选的文字、问题和本次追问记录", "Selected text, question and follow-ups"))
           Text(payload + " → " + service.receiver).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
@@ -328,29 +362,29 @@ struct ScreenshotConversationPanel: View {
         HStack {
           Button(app.tr("取消", "Cancel")) { editingPassages = false }
           Button(app.tr("采用分段", "Apply passages")) {
-            let old = session.passages
-            let edited = editedSource.split(whereSeparator: \.isNewline).map(String.init)
-            session.passages = edited.map { line in
-              var passage = ScreenshotConversation.Passage(source: line)
-              passage.translation = old.first(where: { $0.source == line })?.translation ?? ""
-              return passage
-            }
-            if session.passages.isEmpty { session.passages.append(.init(source: "")) }
+            session.applyPassages(editedSource)
             editingPassages = false
           }
         }
       } else {
         ForEach($session.passages) { $passage in
           VStack(alignment: .leading, spacing: 6) {
-            Text(app.tr("识别原文", "Extracted source")).font(.caption).foregroundStyle(.secondary)
+            Toggle(app.tr("翻译此段", "Include passage"), isOn: $passage.included)
+              .toggleStyle(.checkbox).disabled(session.working)
             TextField(app.tr("键入或校正原文", "Enter or correct the source"), text: $passage.source, axis: .vertical)
               .textFieldStyle(.roundedBorder).lineLimit(1...8)
               .onChange(of: passage.source) { _, _ in passage.translation = "" }
-            if !passage.translation.isEmpty {
+            if passage.included && !passage.translation.isEmpty {
               Text(passage.translation).font(.body).textSelection(.enabled)
             }
-            Button(app.tr("重译此段", "Translate this passage")) { session.translate(only: passage.id) }
-              .controlSize(.small).disabled(session.working || passage.source.isEmpty)
+            HStack {
+              Button(app.tr("重译此段", "Translate again")) { session.translate(only: passage.id) }
+                .disabled(session.working || !passage.included || passage.source.isEmpty)
+              if passage.included && !passage.translation.isEmpty {
+                Button(app.tr("此段加入工作台", "Add translation to Studio")) { studio(passage.translation) }
+                  .disabled(session.working)
+              }
+            }.controlSize(.small)
           }.padding(.vertical, 4)
           Divider()
         }
@@ -358,13 +392,17 @@ struct ScreenshotConversationPanel: View {
           Button(app.tr("调整分段", "Edit passages")) {
             editedSource = session.passages.map(\.source).joined(separator: "\n"); editingPassages = true
           }.disabled(session.recognizing || session.working)
-          Button(app.tr("翻译全部", "Translate all")) { session.translate() }
-            .disabled(session.recognizing || session.working || session.passages.allSatisfy { $0.source.isEmpty })
+          Button(app.tr("翻译勾选段落", "Translate selected")) { session.translate() }
+            .disabled(session.recognizing || session.working || session.selectedText.isEmpty)
         }
       }
       HStack {
         Button(app.tr("复制译文", "Copy translation")) { session.copyTranslations(bilingual: false) }
         Button(app.tr("复制双语对照", "Copy both")) { session.copyTranslations(bilingual: true) }
+      }.disabled(!session.hasCompleteTranslation || session.working || editingPassages)
+      Menu(app.tr("加入工作台", "Add to Studio")) {
+        Button(app.tr("勾选段落的译文", "Selected translations")) { studio(session.translations(bilingual: false)) }
+        Button(app.tr("双语对照", "Source and translation")) { studio(session.translations(bilingual: true)) }
       }.disabled(!session.hasCompleteTranslation || session.working || editingPassages)
       if !session.sourceReady && !session.recognizing {
         Button(app.tr("重新识别文字", "Retry OCR")) { session.recognize(translateAfter: false) }
@@ -388,6 +426,9 @@ struct ScreenshotConversationPanel: View {
               .onChange(of: passage.source) { _, _ in passage.translation = "" }
           }
         }
+        Button(app.tr("勾选原文加入工作台", "Add selected text to Studio")) {
+          studio(session.selectedText.joined(separator: "\n"))
+        }.disabled(session.selectedText.isEmpty || session.working || session.dictation.phase != .idle)
       }
     }
     ForEach(session.turns) { turn in
@@ -396,6 +437,10 @@ struct ScreenshotConversationPanel: View {
         Label(turn.basis == .image ? app.tr("依据 · 画面", "Evidence · Image") : app.tr("依据 · 识别文字", "Evidence · OCR text"),
               systemImage: turn.basis == .image ? "photo" : "text.viewfinder").font(.caption).foregroundStyle(.secondary)
         Text(turn.answer).textSelection(.enabled)
+        Menu(app.tr("加入工作台", "Add to Studio")) {
+          Button(app.tr("仅此回答", "This answer")) { studio(turn.answer) }
+          Button(app.tr("此问题与回答", "Question and answer")) { studio(turn.question + "\n\n" + turn.answer) }
+        }.controlSize(.small).disabled(session.working || session.dictation.phase != .idle)
         let cited = turn.source.indices.filter { turn.answer.contains("[\($0 + 1)]") }
         if !cited.isEmpty {
           ScrollView(.horizontal) {

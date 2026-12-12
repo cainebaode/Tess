@@ -110,8 +110,8 @@ struct SettingsView: View {
             }
             Button(app.tr("取消", "Cancel"), role: .cancel) {}
         } message: {
-            Text(app.tr("将清除最近结果、文字草稿、暂存截图、反馈草稿及选区改稿（含原文和改后文本）。",
-                        "This clears recent results, text drafts, temporary screenshots, feedback drafts, and both the original and revised text of selection rewrites."))
+            Text(app.tr("将清除最近结果、文字草稿、暂存截图、反馈草稿及选区改稿（含原文和改后文本）。工作台文稿和待确认口述会保留。",
+                        "Clears recent results, text drafts, temporary screenshots, feedback drafts, and original and revised selections. Studio documents and pending voice notes are kept."))
         }
         .sheet(item: $editingConfiguration) { configuration in
             APIConfigEditor(app: app, configuration: configuration)
@@ -140,7 +140,7 @@ struct SettingsView: View {
             HStack(spacing: 9) {
                 TessAvatar(size: 35)
                 TessWordmark(size: 30)
-                Text("V2.2").font(.system(size: 10, weight: .bold, design: .rounded))
+                Text("V2.3").font(.system(size: 10, weight: .bold, design: .rounded))
                     .padding(.horizontal, 6).padding(.vertical, 3)
                     .foregroundStyle(SettingsTheme.accent).background(SettingsTheme.accent.opacity(0.1), in: Capsule())
             }.padding(.horizontal, 10).padding(.top, 13).padding(.bottom, 15)
@@ -201,6 +201,7 @@ struct SettingsView: View {
         case .page(let page): app.settingsSection = page
         case .prompts: editingPrompt = app.preferences.availablePrompts.first
         case .result: app.showResult()
+        case .studio: app.showStudio()
         case .paste: app.newText()
         case .capture: app.takeScreenshot()
         case .help:
@@ -242,6 +243,7 @@ struct SettingsView: View {
             .frame(maxWidth: .infinity, minHeight: 178)
             .background { DictationArtwork() }.clipShape(RoundedRectangle(cornerRadius: 21, style: .continuous))
             HStack(spacing: 12) {
+                quickAction(.studio, .studio)
                 quickAction(.capture, .screenshot)
                 quickAction(.result, .result)
                 quickAction(.paste, nil)
@@ -279,7 +281,7 @@ struct SettingsView: View {
                     Image(systemName: command.symbol).font(.system(size: 19, weight: .medium))
                         .foregroundStyle(SettingsTheme.accent)
                     Spacer()
-                    if let action, let binding = app.preferences.bindings[action] {
+                    if let action, let binding = app.preferences.activeBindings[action] {
                         Text(binding.label).font(.system(size: 12, weight: .medium, design: .rounded))
                             .foregroundStyle(SettingsTheme.secondary).padding(.horizontal, 7).padding(.vertical, 3)
                             .background(SettingsTheme.sidebar, in: RoundedRectangle(cornerRadius: 6))
@@ -391,11 +393,11 @@ struct SettingsView: View {
                 }
                 SettingsRow(title: app.tr("录音方式", "Recording behavior"), description: !app.preferences.holdToRecord
                             ? app.tr("按一次开始、再按一次结束；加载时再次按键可取消。", "Press once to start and again to finish; press again while loading to cancel.")
-                            : app.preferences.bindings[.record]?.isFn == true
+                            : app.preferences.activeBindings[.record]?.isFn == true
                             ? app.tr("按住 Fn 说话、松开结束；轻点 Fn 保持录音，再点结束。加载时也可轻点。", "Hold Fn and release to finish, or tap to keep recording and tap again to finish. Tapping also works while loading.")
                             : app.tr("按住说话，松开结束；加载期间松开会取消。", "Hold to speak and release to finish. Releasing while loading cancels.")) {
                     Picker(app.tr("录音方式", "Recording behavior"), selection: preference(\.holdToRecord)) {
-                        Text(app.preferences.bindings[.record]?.isFn == true ? app.tr("按住 / 轻点", "Hold / tap") : app.tr("按住说话", "Hold to talk")).tag(true)
+                        Text(app.preferences.activeBindings[.record]?.isFn == true ? app.tr("按住 / 轻点", "Hold / tap") : app.tr("按住说话", "Hold to talk")).tag(true)
                         Text(app.tr("按键切换", "Press to toggle")).tag(false)
                     }.labelsHidden().frame(width: 155).disabled(app.busy)
                 }
@@ -413,7 +415,7 @@ struct SettingsView: View {
                 }
             }
             SettingsCard(title: app.tr("其他快捷键", "OTHER SHORTCUTS")) {
-                ForEach([ShortcutAction.screenshot, .rewriteSelection, .result]) { action in
+                ForEach([ShortcutAction.studio, .studioVoice, .screenshot, .rewriteSelection, .result]) { action in
                     SettingsRow(title: shortcutTitle(action)) { shortcutControls(action) }
                 }
                 if let error = shortcutError { notice(error, isError: true) }
@@ -666,6 +668,8 @@ struct SettingsView: View {
                 if !diagnosticFeedback.isEmpty { notice(diagnosticFeedback) }
             }
             SettingsCard(title: app.tr("数据与清理", "DATA & CLEANUP")) {
+                notice(app.tr("工作台文稿、附件与版本长期保存在本机，清除暂存内容后仍会保留。请在工作台中删除。口述到工作台不调用文字服务，只有确认使用 AI 整理后才发送预览中的文字。",
+                              "Studio documents, attachments and versions stay on this Mac until deleted in Studio. Dictating to Studio is local. AI editing sends the previewed text only after confirmation."))
                 notice(app.tr("常用片段和项目词库保存在本机，清除暂存内容后仍会保留。可在对应设置页删除。插入片段时跳过文字服务与纠正学习。开启上下文校正后，普通听写会附上当前词库的相关词条与场景。",
                               "Snippets and vocabulary projects stay on this Mac until you delete them in Settings. Snippet expansion skips text services and correction learning. With context correction on, normal dictation includes relevant terms and the scene from the active vocabulary."))
                 notice(app.tr("API 密钥仅保存在 Keychain。基础模型随应用提供，额外模型保存在 Tess 模型目录。最近结果、文字草稿、截图反馈和选区改稿在本机暂存 24 小时。",
@@ -677,7 +681,7 @@ struct SettingsView: View {
                 notice(app.tr("Tess 不建立账号、云中转或远程使用统计。第三方服务及目标应用的数据保留由对方决定。",
                               "Tess has no account, cloud relay or remote usage analytics. Third-party services and destination apps control their own data retention."))
                 if let clearTemporaryNotice { notice(clearTemporaryNotice) }
-                Button(app.tr("清除暂存内容…", "Clear temporary content…")) { clearTemporary = true }
+                Button(app.tr("清除暂存内容…", "Clear temporary content…")) { clearTemporary = true }.disabled(app.busy)
                     .disabled(app.busy)
                     .buttonStyle(SettingsButtonStyle()).padding(.vertical, 12)
             }
@@ -744,24 +748,26 @@ struct SettingsView: View {
         case .recordPolish: app.tr("语音输入 · 自然润色", "Voice input · Polish")
         case .rewriteSelection: app.tr("语音修改选区", "Rewrite selection")
         case .screenshot: app.tr("选区截图", "Capture area")
+        case .studio: app.tr("打开工作台", "Open Studio")
+        case .studioVoice: app.tr("口述到工作台 · 再按停止", "Dictate to Studio · Press again to stop")
         case .result: app.tr("最近结果", "Recent result")
         }
     }
     private func shortcutControls(_ action: ShortcutAction) -> some View {
         HStack(spacing: 8) {
-            ShortcutRecorder(label: app.preferences.bindings[action]?.label ?? app.tr("未绑定", "Unbound"),
+            ShortcutRecorder(label: app.preferences.activeBindings[action]?.label ?? app.tr("未绑定", "Unbound"),
                              prompt: app.tr("按键 · Esc 取消", "Keys · Esc cancels"),
                              accessibilityTitle: shortcutTitle(action), isEnabled: !app.busy, allowsFn: action.recordMode != nil,
-                             onStart: { app.hotkeys.suspend() }, onFinish: { app.hotkeys.register(app.preferences.bindings) },
+                             onStart: { app.hotkeys.suspend() }, onFinish: { app.hotkeys.register(app.preferences.activeBindings) },
                              onBinding: { shortcutError = app.setShortcut(action, binding: $0) ? nil : app.hotkeys.lastError })
                 .frame(width: 114, height: 31).allowsHitTesting(!app.busy)
             Menu {
                 Button(app.tr("恢复默认快捷键", "Restore default shortcut")) {
                     shortcutError = app.setShortcut(action, binding: action.defaults) ? nil : app.hotkeys.lastError
-                }.disabled(app.preferences.bindings[action] == action.defaults)
+                }.disabled(app.preferences.activeBindings[action] == action.defaults)
                 Button(app.tr("清除快捷键", "Clear shortcut")) {
                     shortcutError = app.setShortcut(action, binding: nil) ? nil : app.hotkeys.lastError
-                }.disabled(app.preferences.bindings[action] == nil)
+                }.disabled(app.preferences.activeBindings[action] == nil)
             } label: {
                 Image(systemName: "ellipsis").frame(width: 20, height: 28)
             }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
@@ -1000,12 +1006,13 @@ private final class ShortcutRecorderControl: NSView {
 }
 
 private enum TessCommand: Hashable {
-    case page(SettingsSection), prompts, result, paste, capture, help
+    case page(SettingsSection), prompts, result, paste, capture, help, studio
     var symbol: String {
         switch self {
         case .page(let page): page.icon
         case .prompts: "text.book.closed"
         case .result: "clock.arrow.circlepath"
+        case .studio: "rectangle.split.3x1"
         case .paste: "doc.on.clipboard"
         case .capture: "viewfinder"
         case .help: "questionmark.circle"
@@ -1016,6 +1023,7 @@ private enum TessCommand: Hashable {
         case .page(let page): app.tr(page.zh, page.en)
         case .prompts: app.tr("提示词库", "Prompt library")
         case .result: app.tr("最近结果", "Latest result")
+        case .studio: app.tr("工作台", "Studio")
         case .paste: app.manualText.isEmpty ? app.tr("粘贴文字", "Paste text") : app.tr("继续草稿", "Resume draft")
         case .capture: app.tr("选区截图", "Screenshot")
         case .help: app.tr("使用帮助", "User guide")
@@ -1037,6 +1045,7 @@ private enum TessCommand: Hashable {
             return page.zh + " " + page.en + " " + more
         case .prompts: return "提示词 模板 翻译 润色 指令 prompt template translate"
         case .result: return "历史 最近结果 原文 回看 history original result"
+        case .studio: return "工作台 口述 素材 文稿 表格 导出 studio draft material markdown pdf"
         case .paste: return "粘贴文字 整理 草稿 编辑 clipboard edit paste draft"
         case .capture: return "截图 标注 画笔 文字提取 图片 截屏 ocr annotation capture screenshot"
         case .help: return "帮助 说明 使用 help guide"
@@ -1053,7 +1062,7 @@ private struct CommandFinder: View {
     @Environment(\.dismiss) private var dismiss
 
     private var results: [TessCommand] {
-        let actions: [TessCommand] = app.busy ? [] : [.result, .capture, .paste]
+        let actions: [TessCommand] = app.busy ? [] : [.studio, .result, .capture, .paste]
         let all = actions + [.prompts] + SettingsSection.allCases.map(TessCommand.page) + [.help]
         let tokens = query.split(whereSeparator: \.isWhitespace)
         return all.filter { candidate in

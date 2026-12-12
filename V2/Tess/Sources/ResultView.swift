@@ -137,7 +137,7 @@ struct ResultView: View {
           Text(app.status).textSelection(.enabled).lineLimit(3).help(app.status)
         }.font(.callout).foregroundStyle(SettingsTheme.secondary)
       }
-      if app.canRetryTranscription {
+      if app.canRetryTranscription && !app.canRetryStudioTake {
         Button(app.tr("重试识别（录音仅在内存保留 10 分钟）", "Retry transcription (audio kept in memory for 10 minutes)")) { app.retryTranscription() }
           .buttonStyle(SettingsButtonStyle())
       }
@@ -153,6 +153,10 @@ struct ResultView: View {
           }
           Spacer()
           if app.showingManualInput {
+            Button(app.tr("加入工作台", "Add to Studio")) {
+              if !app.addToStudio(kind: .text, text: app.manualText) { app.showStudio() }
+            }.disabled(app.busy || app.manualText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+              .help(app.tr("在本机文稿中长期保留这段文字", "Keep this text in a local document"))
             Button(app.tr("预览结果", "Preview result")) { app.processManual() }
               .keyboardShortcut(.return, modifiers: .command)
               .buttonStyle(.borderedProminent).controlSize(.large)
@@ -280,6 +284,10 @@ struct ResultView: View {
         Spacer(minLength: 4)
         Menu(app.tr("保存为…", "Save as…")) {
           let text = review == .original ? item.original : item.output
+          Button(review == .original ? app.tr("原文加入工作台", "Add original to Studio")
+                                    : app.tr("结果文字加入工作台", "Add result text to Studio")) {
+            if !app.addToStudio(kind: .text, text: text) { app.showStudio() }
+          }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
           Button(review == .original ? app.tr("原文存为常用片段…", "Save original as snippet…")
                                     : app.tr("结果存为常用片段…", "Save result as snippet…")) {
             newSnippet = VoiceSnippet(text: text)

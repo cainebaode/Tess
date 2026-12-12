@@ -18,6 +18,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             material = json.loads(request['messages'][-1]['content'])
             assert material == dict(original='请在 12 月 18 日付款 3,800 元。\n完成后请回信。', instruction='压成三句，保留日期和金额')
             content = '12 月 18 日付款 3,800 元。\n请回信。'
+        elif request['model'] == 'studio-check':
+            rule, material = request['messages']
+            assert rule['role'] == 'system' and rule['content'].endswith('请整理为一句话')
+            assert material == dict(role='user', content='周五交付\n\n修复两项\n保留 3,800 元')
+            assert not any(text in str(request) for text in ['excluded-secret', 'private-title', 'image_url', 'base64'])
+            content = '周五交付，修复两项，保留 3,800 元。'
         elif request['model'] == 'project-check':
             material = json.loads(request['messages'][-1]['content'])
             if material['original'] == '项目已切换':

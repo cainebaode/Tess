@@ -134,6 +134,7 @@ struct FeedbackCanvas: View {
 @MainActor
 struct FeedbackPanel: View {
   @Bindable var session: FeedbackSession
+  let saveCapture: () -> String?
   @State private var confirmingClear = false
   @State private var previewTab = 0
   @State private var enlarged = false
@@ -183,6 +184,12 @@ struct FeedbackPanel: View {
             Button(t("复制反馈图", "Copy feedback PNG")) { session.preview(.copy) }
             Button(t("导出给 Codex", "Export for Codex")) { previewTab = 0; session.preview(.export) }
           }.disabled(!session.document.readyToExport || session.recordingID != nil)
+          Button {
+            previewTab = 0
+            session.preview(.studio)
+          } label: {
+            Label(t("图文加入工作台", "Add feedback to Studio"), systemImage: "rectangle.stack.badge.plus")
+          }.disabled(!session.document.readyToExport || session.recordingID != nil || session.pendingCrop != nil)
           HStack {
             Button(t("复制清单", "Copy list")) {
               session.notice = session.app.delivery.copyText(session.document.markdown(chinese: session.app.preferences.language.usesChinese))
@@ -255,13 +262,17 @@ struct FeedbackPanel: View {
 
   private func preview(_ output: FeedbackOutput) -> some View {
     VStack(alignment: .leading, spacing: 10) {
-      Text(session.previewMode == .copy ? t("反馈图预览", "Feedback PNG preview") : t("导出预览", "Export preview")).font(.headline)
+      if session.previewMode == .studio {
+        Text(t("加入工作台的图文", "Feedback for Studio")).font(.headline)
+      } else {
+        Text(session.previewMode == .copy ? t("反馈图预览", "Feedback PNG preview") : t("导出预览", "Export preview")).font(.headline)
+      }
       if session.previewMode == .export {
         Picker(t("导出文件", "Export files"), selection: $previewTab) {
           Text("feedback.png").tag(0); Text("feedback.md").tag(1)
         }.pickerStyle(.segmented).labelsHidden()
       }
-      if previewTab == 0 || session.previewMode == .copy {
+      if previewTab == 0 || session.previewMode != .export {
         let image = session.previewMode == .copy ? output.complete : output.annotated
         Image(decorative: image, scale: 1).resizable().scaledToFit()
         Button(t("放大查看", "Inspect at full size")) { enlarged = true }
@@ -273,11 +284,28 @@ struct FeedbackPanel: View {
       } else {
         Text(output.markdown).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
       }
+      let notes = session.document.notes.enumerated().map { "\($0.offset + 1). \($0.element.text)" }.joined(separator: "\n")
+      if session.previewMode == .studio {
+        Text(verbatim: notes).textSelection(.enabled)
+      }
       HStack {
         Button(t("返回编辑", "Back")) { session.pendingOutput = nil }
-        Button(session.previewMode == .copy ? t("复制 PNG", "Copy PNG") : t("选择文件夹…", "Choose folder…")) {
-          if session.previewMode == .copy { session.copyOutput() } else { session.exportOutput() }
-        }.buttonStyle(.borderedProminent)
+        if session.previewMode == .studio {
+          Button(t("加入工作台", "Add to Studio")) {
+            guard session.pendingOutput != nil else { return }
+            if let problem = saveCapture() { session.notice = problem; return }
+            if session.app.addToStudio(kind: .feedback, text: notes, image: output.annotated) {
+              session.pendingOutput = nil
+              session.notice = t("已加入工作台。", "Added to Studio.")
+            } else {
+              session.notice = session.app.studio.error ?? t("加入工作台失败，请重试。", "Could not add to Studio. Try again.")
+            }
+          }.buttonStyle(.borderedProminent)
+        } else {
+          Button(session.previewMode == .copy ? t("复制 PNG", "Copy PNG") : t("选择文件夹…", "Choose folder…")) {
+            if session.previewMode == .copy { session.copyOutput() } else { session.exportOutput() }
+          }.buttonStyle(.borderedProminent)
+        }
       }
     }
   }

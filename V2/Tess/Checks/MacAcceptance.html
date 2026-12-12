@@ -1,16 +1,55 @@
 <!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Tess 2.2 · 常用输入验收</title>
+<title>Tess 2.3 · 工作台验收</title>
 <style>
 :root{color-scheme:light dark;font:16px/1.55 system-ui,sans-serif;color:#203b31;background:#f4f6f2}
 body{max-width:750px;margin:38px auto;padding:0 20px 42px}h1{font-size:28px;margin:0 0 20px}h2{font-size:18px;margin:24px 0 8px}
 article{background:#fff;color:#172e23;border:1px solid #c6cec6;border-radius:12px;padding:18px 22px}article strong{font-size:18px}article p{margin:5px 0 13px}
 canvas{display:block;width:100%;height:auto}textarea{box-sizing:border-box;width:100%;height:110px;padding:12px;font:inherit;border:1px solid #a4afa9;border-radius:8px}
 ol{padding-left:1.55rem}li{margin:.55rem 0}kbd{font:600 .9em system-ui}small{display:block;margin-top:.75rem}
+details{margin-top:22px}summary{cursor:pointer;font-weight:600;padding:9px 0}
+table{width:100%;table-layout:fixed;border-collapse:collapse;font:20px/1.35 system-ui,sans-serif;color:#101311;background:white;font-variant-numeric:tabular-nums}
+th,td{padding:11px 14px;border:1px solid #747974;text-align:left}th{background:#e6e8e6}
+.receipt{display:flex;gap:12px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+.receipt span{color:white;background:#19533f;padding:9px 16px;border-radius:8px}
 @media(prefers-color-scheme:dark){:root{color:#e8eee9;background:#18221e}}
 </style>
 <main>
-<h1>Tess 2.2 · 常用输入验收</h1>
+<h1>Tess 2.3 · 工作台验收</h1>
+<p>把两段口述、一张报价表和一份截图反馈整理成采购复核单。主流程可在本机完成，无需配置 AI 服务。</p>
+<h2>从口述到交付</h2>
+<ol>
+<li><b>打开工作台。</b>按 <kbd>⌃⌥W</kbd>（Control + Option + W），在欢迎页点「打开示例文稿」。也可新建一份文稿，命名为「采购复核单」。</li>
+<li><b>分两段说。</b>按 <kbd>⌃⌥D</kbd>，说“本周先核对苹果的数量和单价”，再按一次停止。等第一段保存后，用同样的方法说“周五前回复，确认前不要付款”。两段应分别加入当前文稿。<kbd>Fn</kbd> 仍用于在输入框听写。</li>
+<li><b>加上报价与反馈。</b>用 Tess 截图快捷键分别框选下方两份样图，按说明加入工作台。每次返回时检查文稿标题和已有素材。</li>
+<li><b>核对成稿。</b>改一段口述的文字，调整素材顺序，取消勾选无关内容。右侧成稿应随之更新。切换「文稿」「清单」和 Markdown。直接编辑成稿后再改素材，检查手稿是否保留。点「重新组合」，从「版本」核对重新组合前的手稿。</li>
+<li><b>导出复核单。</b>点「导出」，勾选附图，核对预览。先导出 Markdown 图文目录，检查 <code>draft.md</code> 和图片，再导出 PDF。核对金额、付款条件、反馈编号和遮盖范围。重开工作台，确认文稿仍在。</li>
+</ol>
+<p><b>可选 · AI 整理。</b>文字服务已通过测试时，点「AI 整理」，核对服务和待发文字，先取消一次。若要试用，输入“整理为复核清单，保留数字和付款条件”，再点「确认发送文字」。对照原稿与建议稿，确认采用前原稿未变。此步骤只发送成稿文字与要求。</p>
+<small>以下均为虚构样例。快捷键如有调整，以 Tess 设置为准。截图时只框选白色样图。</small>
+
+<h2>样图一 · 采购报价</h2>
+<p>框选整个表格，点「表格」或按 <kbd>⇧⌘G</kbd>。对照原图检查 5 行、3 列和小数点。试改一格再改回，添加一行后撤销。先点「复制表格」，再点「加入工作台」。返回工作台后，切换到 Numbers 或 Excel 粘贴，核对行列。</p>
+<table lang="en" aria-label="采购报价表">
+<thead><tr><th scope="col">Item</th><th scope="col">Units</th><th scope="col">Price</th></tr></thead>
+<tbody>
+<tr><td>Apple</td><td>120</td><td>18.95</td></tr>
+<tr><td>Orange</td><td>300</td><td>35.70</td></tr>
+<tr><td>Banana</td><td>450</td><td>28.55</td></tr>
+<tr><td>Tomato</td><td>510</td><td>54.20</td></tr>
+</tbody>
+</table>
+
+<h2>样图二 · 付款申请</h2>
+<p>框选卡片，点「说反馈」。给单价加说明“与报价表核对”，给按钮加说明“改为提交复核”。用「遮盖」框住内部编号。点「图文加入工作台」，确认预览中的编号、说明和遮盖，再点「加入工作台」。</p>
+<article>
+<div class="receipt"><strong>采购申请 · 苹果</strong><b>待复核</b></div>
+<p>数量 120 箱　单价 ¥18.95　合计 ¥2,274.00</p>
+<div class="receipt">内部编号　TEST-0042<span>确认付款</span></div>
+</article>
+<small>另试一次普通截图。画箭头指向按钮，缩小选区，点「加入工作台」或按 <kbd>⇧⌘↩</kbd>，检查附图只保留最终裁剪和标注。也可从文字提取、翻译或提问中选取文字加入文稿。</small>
+
+<details><summary>V2.2 回归 · 常用片段与项目词库</summary>
 <h2>常用片段</h2>
 <ol>
 <li>在「常用片段」中保存「验收模板」示例。用「试说」说“插入我的验收模板”，检查四行文字。再说“先别插入我的验收模板”，确认未匹配。</li>
@@ -28,6 +67,7 @@ token&#9;模型计费单位
 prd
 P R D</textarea>
 <small>样本均为虚构内容。测试结束可删除新增片段和项目。语音识别可能忽略疑问语气，重要片段建议保留预览。</small>
+</details>
 <details><summary>V2.1 回归 · 截图与改稿</summary>
 <article lang="en"><strong>E401 · Session token expired</strong><p>Reauthenticate before retrying. Keep client version v2.7.4.</p>
 <canvas width="1180" height="226" aria-label="蓝线从周三到周四之间超过灰线"></canvas></article>
@@ -37,7 +77,7 @@ P R D</textarea>
 <ol>
 <li><b>1 分钟 · 翻译与追问</b>　按截图快捷键框住上方样图。翻译后把原文的 v2.7.4 改为 v2.7.5，重译该段并复制双语对照。返回同一选区，选择「提问」，问“先做什么”，再追问“依据是哪句”。</li>
 <li><b>30 秒 · 看图确认</b>　已配置图片模型时，切到「画面」，问“蓝线何时超过灰线”。核对预览和服务，再决定发送或取消。图中交点在 Wed 与 Thu 之间。</li>
-<li><b>90 秒 · 反馈交付</b>　在同一张图点三处，为每处说一句或键入说明。移动一个编号，重录一条，删除后撤销。退出，再从菜单「恢复截图反馈草稿」打开，复制反馈图或导出给 Codex；核对图、文字和编号。</li>
+<li><b>90 秒 · 反馈交付</b>　在同一张图点三处，为每处说一句或键入说明。移动一个编号，重录一条，删除后撤销。退出，再从菜单「恢复截图反馈草稿」打开，复制反馈图或导出给 Codex，核对图、文字和编号。</li>
 <li><b>1 分钟 · 修改与撤销</b>　选中上方文稿，按 <kbd>⌃⌥E</kbd>，说“压成三句，保留日期、金额和不要付款的条件”。停止后检查差异，替换并点「撤销替换」。另一轮生成后把原文的 3,800 改为 3,900 并重新选中，确认只可复制改稿。</li>
 <li><b>1 分钟 · 录音状态</b>　按住 Fn，看精灵歪头倾听。轻声说一句，再正常讲话，观察精灵和波纹的起伏。停一秒，看精灵悬停。松开 Fn，看它抬眼思考。再录一次，按 Esc 取消后立即重录，检查动作和波纹是否重新开始。</li>
 </ol>

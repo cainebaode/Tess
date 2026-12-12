@@ -33,6 +33,7 @@ struct HUDSnapshot: Equatable, Sendable {
   var canUseOriginal = false
   var livePreviewUnavailable = false
   var fixedBrandColor = false
+  var studio = false
 }
 
 /// One presentation for live sessions and the explicitly isolated native preview.
@@ -289,7 +290,7 @@ struct HUDView: View {
     } else {
       Button(tr("关闭", "Close"), action: onCancel).buttonStyle(HUDButtonStyle())
       if snapshot.canShowResult {
-        Button(snapshot.phase == .failed ? tr("最近结果", "Recent result") : tr("查看结果", "View result"), action: onResult)
+        Button(snapshot.studio ? tr("工作台", "Studio") : snapshot.phase == .failed ? tr("最近结果", "Recent result") : tr("查看结果", "View result"), action: onResult)
           .buttonStyle(HUDButtonStyle(primary: snapshot.phase != .failed))
       }
       if snapshot.canRetry {

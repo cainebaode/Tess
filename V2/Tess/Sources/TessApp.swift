@@ -13,7 +13,7 @@ enum TessApplication {
   }
 }
 
-@MainActor final class TessAppDelegate: NSObject, NSApplicationDelegate {
+@MainActor final class TessAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   private var model: AppModel!
   private var statusItem: NSStatusItem!
   private var menuBarIcon: TessMenuBarIconHost?
@@ -22,6 +22,8 @@ enum TessApplication {
   private var screenshotWindow: ScreenshotWindow?
   private var screenshotDimmingWindows: [NSWindow] = []
   private var settingsWindow: NSWindow?
+  private var studioWindow: NSWindow?
+  private var returnToStudio = false
   private var hud: HUDWindowController?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -67,6 +69,14 @@ enum TessApplication {
     }
     model.openSelectionRewrite = { [weak self] in self?.rewriteSelection() }
     model.openResult = { [weak self] in self?.openResult() }
+    model.openStudio = { [weak self] in self?.presentStudio() }
+    model.canEnterStudio = { [weak self] in self?.screenshotWindow == nil }
+    model.hideStudioForCapture = { [weak self] in
+      guard let self else { return }
+      self.returnToStudio = self.studioWindow?.isKeyWindow == true
+      if self.returnToStudio { self.studioWindow?.orderOut(nil) }
+    }
+    model.restoreStudioAfterCapture = { [weak self] in self?.resumeStudio() }
     model.openSettings = { [weak self] in self?.openSettings() }
     model.showHUD = { [weak self] in self?.showHUD() }
     model.hideHUD = { [weak self] in self?.hud?.hide() }
@@ -130,6 +140,19 @@ enum TessApplication {
   }
 
   func applicationWillTerminate(_ notification: Notification) { model?.shutdown(); hud?.hide(immediately: true); menuBarIcon?.stop() }
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    guard let model else { return .terminateNow }
+    if !model.studio.flush() || model.unsavedTake != nil || model.studioEditorDirty || model.recordingToStudio {
+      presentStudio()
+      let alert = NSAlert()
+      alert.messageText = model.tr("工作台里还有未保存的内容", "There is unsaved work in Studio")
+      alert.informativeText = model.tr("退出会丢失未保存的修改或口述。请先结束录音，保存修改或复制文字。", "Quitting will lose unsaved changes or dictation. Finish recording, save your edits or copy the text first.")
+      alert.addButton(withTitle: model.tr("返回工作台", "Return to Studio"))
+      alert.addButton(withTitle: model.tr("放弃并退出", "Discard and quit"))
+      return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+    }
+    return .terminateNow
+  }
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
     #if TESS_INTERNAL_CHECKS
     return CommandLine.arguments.contains("--hud-preview")
@@ -140,7 +163,9 @@ enum TessApplication {
 
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
     guard model != nil else { return false }
-    if model.preferences.completedOnboarding { openSettings() } else { openResult() }
+    if model.preferences.completedOnboarding {
+      if screenshotWindow == nil { model.showStudio() }
+    } else { openResult() }
     return true
   }
 
@@ -182,7 +207,7 @@ enum TessApplication {
                                  key: ShortcutAction? = nil, enabled: Bool = true) -> NSMenuItem {
       let entry = NSMenuItem(title: title, action: selector, keyEquivalent: "")
       entry.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-      if let key, let shortcut = model.preferences.bindings[key] {
+      if let key, let shortcut = model.preferences.activeBindings[key] {
         let label = NSMutableAttributedString(string: title + "    ")
         label.append(NSAttributedString(string: shortcut.label, attributes: [
             .foregroundColor: NSColor.secondaryLabelColor, .font: NSFont.systemFont(ofSize: 12, weight: .medium)
@@ -193,6 +218,13 @@ enum TessApplication {
       entry.isEnabled = enabled
       menu.addItem(entry)
       return entry
+    }
+    if model.preferences.completedOnboarding {
+      item(model.tr("工作台", "Studio"), #selector(showStudio), "rectangle.split.3x1", key: .studio, enabled: model.phase != .capturing)
+      if !model.busy {
+        item(model.tr("口述到工作台", "Dictate to Studio"), #selector(dictateToStudio), "waveform.badge.plus", key: .studioVoice, enabled: model.activePanelDictation == nil)
+      }
+      menu.addItem(.separator())
     }
     if model.busy {
       if model.isRecording { item(model.tr("停止录音", "Stop recording"), #selector(toggleRecording), "stop.circle.fill") }
@@ -256,6 +288,38 @@ enum TessApplication {
     statusItem.menu = nil
   }
   @objc private func cancelSession() { model.cancel() }
+  @objc private func showStudio() { model.showStudio() }
+  @objc private func dictateToStudio() { model.toggleStudioVoice() }
+  private func resumeStudio() {
+    if returnToStudio { presentStudio() }
+  }
+  private func presentStudio() {
+    returnToStudio = false
+    closeScreenshotEditor()
+    let title = "Tess · " + model.tr("工作台", "Studio")
+    if studioWindow == nil {
+      let panel = window(title: title, size: NSSize(width: 1160, height: 746))
+      let view = NSHostingView(rootView: StudioView(app: model))
+      view.sizingOptions = []
+      panel.contentView = view
+      panel.minSize = NSSize(width: 900, height: 620)
+      panel.setFrameAutosaveName("TessV2.Studio")
+      panel.delegate = self
+      studioWindow = panel
+    }
+    studioWindow?.title = title
+    studioWindow?.makeKeyAndOrderFront(nil)
+    NSApplication.shared.activate(ignoringOtherApps: true)
+  }
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    sender !== studioWindow || model.studio.flush()
+  }
+  func windowWillClose(_ notification: Notification) {
+    guard let window = notification.object as? NSWindow, window === studioWindow else { return }
+    window.contentView = nil
+    studioWindow = nil
+    returnToStudio = false
+  }
   @objc private func openSnippets() { model.showSettings(.snippets) }
   @objc private func openVocabulary() { model.showSettings(.vocabulary) }
   @objc private func copySnippet(_ sender: NSMenuItem) {
@@ -339,12 +403,13 @@ enum TessApplication {
       screenshotDimmingWindows.append(dimmer)
       dimmer.orderFrontRegardless()
     }
-    let window = ScreenshotWindow(frame: screen.frame, onCancel: { [weak self] in self?.closeScreenshotEditor() })
+    let window = ScreenshotWindow(frame: screen.frame, onCancel: { [weak self] in self?.cancelScreenshotEditor() })
     window.representedURL = url
     let rect = CGRect(x: selection.minX - screen.frame.minX, y: screen.frame.maxY - selection.maxY,
                       width: selection.width, height: selection.height)
     let view = NSHostingView(rootView: ScreenshotEditorView(app: model, imageURL: url,
-      onComplete: model.completeScreenshotEditing, onCancel: { [weak self] in self?.closeScreenshotEditor() },
+      onComplete: { [weak self] in self?.model.completeScreenshotEditing(); self?.resumeStudio() },
+      onCancel: { [weak self] in self?.cancelScreenshotEditor() },
       selectionRect: rect, screenSize: screen.frame.size,
       background: placement?.screens.first(where: { $0.frame == screen.frame })?.image))
     view.sizingOptions = []
@@ -366,6 +431,10 @@ enum TessApplication {
   private func closeScreenshotEditor() {
     hideScreenshotWindows()
     model?.capture.releaseScreenSnapshots()
+  }
+  private func cancelScreenshotEditor() {
+    closeScreenshotEditor()
+    resumeStudio()
   }
 
   func applicationDidResignActive(_ notification: Notification) {

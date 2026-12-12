@@ -19,7 +19,23 @@ struct AppPreferences: Codable {
   var custom1PromptID: String? = nil
   var custom2PromptID: String? = nil
   var recognitionLanguage = "auto"
-  var bindings: [ShortcutAction: ShortcutBinding] = Dictionary(uniqueKeysWithValues: ShortcutAction.allCases.map { ($0, $0.defaults) })
+  // Older versions cannot decode new enum keys in the original bindings dictionary.
+  var bindings: [ShortcutAction: ShortcutBinding] = Dictionary(uniqueKeysWithValues:
+    ShortcutAction.allCases.filter { !ShortcutAction.studioActions.contains($0) }.map { ($0, $0.defaults) })
+  var studioBindings: [ShortcutAction: ShortcutBinding]?
+  var activeBindings: [ShortcutAction: ShortcutBinding] {
+    var combined = bindings
+    for action in ShortcutAction.studioActions {
+      if let value = studioBindings == nil ? action.defaults : studioBindings?[action],
+         !combined.values.contains(value) { combined[action] = value }
+    }
+    return combined
+  }
+  mutating func assign(_ binding: ShortcutBinding?, to action: ShortcutAction) {
+    if studioBindings == nil { studioBindings = activeBindings.filter { ShortcutAction.studioActions.contains($0.key) } }
+    if ShortcutAction.studioActions.contains(action) { studioBindings?[action] = binding }
+    else { bindings[action] = binding }
+  }
   var shortcutVersion: Int? = nil
   var completedOnboarding = false
   var onboardingStep: Int? = nil

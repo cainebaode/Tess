@@ -381,6 +381,12 @@ private struct SelectionRewriteView: View {
                 Button(app.tr("关闭", "Close"), action: close).keyboardShortcut(.cancelAction)
                 Spacer()
                 Button(app.tr("复制改稿", "Copy draft")) { editor.copy() }.disabled(editor.parts.isEmpty || locked)
+                Button {
+                    if app.addToStudio(kind: .text, text: editor.accepted) { close() }
+                    else { editor.note = app.studio.error ?? app.tr("暂时无法加入工作台。", "Unable to add to Studio.") }
+                } label: { Image(systemName: "rectangle.split.3x1") }
+                .help(app.tr("将改稿加入工作台，保留原选区", "Save draft to Studio and leave the selection intact"))
+                .disabled(locked || editor.protectedField || editor.didReplace || editor.accepted.isEmpty)
                 Button(editor.canUndo ? app.tr("撤销替换", "Undo replacement") : app.tr("替换选区", "Replace selection")) { editor.writeAction?() }
                     .buttonStyle(.borderedProminent).disabled((!editor.canUndo && (!editor.writable || !editor.changed)) || locked || app.busy)
             }

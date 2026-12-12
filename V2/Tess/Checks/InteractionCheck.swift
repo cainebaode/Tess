@@ -475,6 +475,7 @@ enum ASRError: Error { case silence, isolatedFailure, busy, modelNotReady }
         try await checkSpeechOptimizations(root: root)
         try await checkVoiceSnippets(root: root)
         try await checkVocabularyProjects(root: root)
+        try await checkStudio(root: root)
         try await SpeechLearningCheck.run(root: root)
 
         // Local notifications exercise production observer routing without sleeping the Mac.
@@ -753,6 +754,72 @@ enum ASRError: Error { case silence, isolatedFailure, busy, modelNotReady }
         late.app.shutdown()
 
         print("Interaction checks passed against production AppModel: immediate target tracking stop on cancellation, finish and recapture with a late delivery retained; sleep/session interruption and recovery with shortcut suspension preserved, live preview revisions, cancellation/reentry and final-only delivery, target-before-hide, voice/retry delivery, timed HUD dismissal and recording reentry, Always preview, explicit image annotation, capture cancellation/failures/retry, and cancelled late capture after reentry. Only isolated files and external-service substitutes used; no microphone, permissions, clipboard, Keychain or API calls.")
+    }
+
+    private static func checkStudio(root: URL) async throws {
+        var preferences = AppPreferences()
+        preferences.bindings[.result] = ShortcutAction.studio.defaults
+        precondition(preferences.activeBindings[.studio] == nil)
+        precondition(preferences.activeBindings[.studioVoice] == ShortcutAction.studioVoice.defaults)
+        preferences.assign(nil, to: .studioVoice)
+        let persisted = try JSONDecoder().decode(AppPreferences.self, from: JSONEncoder().encode(preferences))
+        precondition(persisted.activeBindings[.studioVoice] == nil && persisted.bindings[.studioVoice] == nil)
+        let scenario = try Scenario(root: root)
+        let app = scenario.app
+        let command = "插入我的周报"
+        precondition(app.saveSnippets([VoiceSnippet(name: "周报", text: "不能展开")]))
+        app.preferences.contextCorrectionModes = [.raw]
+        app.preferences.alwaysPreview = true
+        app.openStudio = { [weak scenario] in scenario?.events.append("studio") }
+        app.hotkeys.onPress?(.studio, 0)
+        precondition(scenario.events.last == "studio" && app.studio.documents.isEmpty)
+        app.asr.transcripts = [.success(command), .success("替换"), .failure(ASRError.isolatedFailure),
+                               .success("重试"), .success("保留口述"), .success("过期重录")]
+        func dictate(_ old: StudioBlock? = nil, during: () -> Void = {}) async throws {
+            if let old { app.toggleStudioVoice(replacing: old) } else { app.hotkeys.onPress?(.studioVoice, 1) }
+            try await waitFor("Studio recording") { app.isRecording }
+            precondition(app.recordingToStudio && app.hudSnapshot.studio)
+            app.hotkeys.onPress?(.record, 1.1)
+            app.hotkeys.onRelease?(.record, 1.2)
+            precondition(app.isRecording && app.recordingToStudio)
+            during()
+            app.hotkeys.onPress?(.studioVoice, 2)
+            try await waitFor("Studio transcription") { !app.busy }
+        }
+        try await dictate()
+        guard let first = app.studio.selected, let note = first.blocks.first else { preconditionFailure() }
+        precondition(note.kind == .voice && note.text == command && !app.studio.hasPendingChanges)
+        try await dictate(note)
+        precondition(app.studio.selected?.blocks.first?.id == note.id && app.studio.selected?.blocks.first?.text == "替换")
+        try await dictate()
+        precondition(app.canRetryStudioTake && app.studio.selected?.blocks.count == 1)
+        app.retryTranscription()
+        try await waitFor("Studio retry") { !app.busy }
+        precondition(app.studio.selected?.blocks.map(\.text) == ["替换", "重试"])
+        try await dictate { precondition(app.studio.create(title: "第二份")) }
+        precondition(app.unsavedTake == "保留口述" && app.studio.selected?.blocks.isEmpty == true)
+        app.unsavedTake = nil
+        app.studio.select(first.id)
+        try await dictate(app.studio.selected!.blocks[0]) { app.studio.update { $0.blocks[0].text = "手改" } }
+        precondition(app.unsavedTake == "过期重录" && app.studio.selected?.blocks.first?.text == "手改")
+        app.unsavedTake = nil
+        app.toggleStudioVoice()
+        try await waitFor("Studio cancel") { app.isRecording }
+        app.cancel()
+        try scenario.assertOldContentIntact()
+        precondition(scenario.openedResults == 0 && !scenario.events.contains("hideWindows"))
+        precondition(app.delivery.delivered.isEmpty && app.delivery.capturedTargets.isEmpty)
+        precondition(app.addToStudio(kind: .feedback, text: "反馈内容"))
+        app.unsavedTake = "等待确认归属"
+        app.clearTemporaryContent()
+        precondition(app.unsavedTake == "等待确认归属")
+        app.unsavedTake = nil
+        app.shutdown()
+        let restored = AppModel()
+        precondition(restored.studio.documents.count == 2 && restored.studio.selectedID == first.id)
+        precondition(restored.studio.selected?.blocks.map(\.text) == ["手改", "重试", "反馈内容"] && restored.result == nil)
+        restored.shutdown()
+        print("V2.3 Studio passed: shortcuts, independent dictation, retry, cancel, re-record, stale edits, document switches, clear and restart.")
     }
 
     private static func checkVoiceSnippets(root: URL) async throws {

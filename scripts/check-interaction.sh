@@ -31,6 +31,8 @@ if (source / "SelectionRewrite.swift").is_file():
         section("SelectionRewrite.swift", "private struct RewriteDraft:", "\n@MainActor final class SelectionRewriteWindow:"),
         (source / "SelectionRewriteDiff.swift").read_text(),
     ])
+if (source / "StudioStore.swift").is_file():
+    types.append((source / "StudioStore.swift").read_text())
 Path(sys.argv[2]).write_text("\n".join(types))
 PY
 xcrun swiftc -D TESS_INTERNAL_CHECKS -swift-version 6 -strict-concurrency=complete -parse-as-library -target arm64-apple-macos26.0 \
@@ -49,3 +51,14 @@ for task_attempt in {1..50}; do
 done
 [[ -s "$task_endpoint" ]]
 TESS_TEST_TEXT_URL="$(cat "$task_endpoint")" "$task_output/interaction-check"
+if [[ -f "$task_sources/StudioStore.swift" ]]; then
+  task_flags=(-swift-version 6 -strict-concurrency=complete -parse-as-library -target arm64-apple-macos26.0
+              -module-cache-path .build/cache/CheckModuleCache)
+  xcrun swiftc "${task_flags[@]}" "$task_sources/StudioStore.swift" "$task_checks/StudioStoreCheck.swift" -o "$task_output/studio-store-check"
+  "$task_output/studio-store-check"
+  xcrun swiftc "${task_flags[@]}" "$task_sources"/{StudioStore,LocalStore,APIConfiguration,TextService,SpeechVocabulary,StudioComposition}.swift \
+    "$task_checks/StudioCompositionCheck.swift" -o "$task_output/studio-composition-check"
+  TESS_TEST_TEXT_URL="$(cat "$task_endpoint")" "$task_output/studio-composition-check"
+  xcrun swiftc "${task_flags[@]}" "$task_sources/ScreenshotTable.swift" "$task_checks/ScreenshotTableCheck.swift" -o "$task_output/table-check"
+  "$task_output/table-check"
+fi

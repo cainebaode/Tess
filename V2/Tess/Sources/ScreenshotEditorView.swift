@@ -43,6 +43,9 @@ struct ScreenshotEditorView: View {
   private typealias Ink = ScreenshotInk
   @State private var action: ScreenshotAction?
   @State private var conversation: ScreenshotConversation?
+  @State private var tableImage: CGImage?
+  @State private var table: ScreenshotTable?
+  @State private var textStudioError: String?
   @State private var feedback: FeedbackSession?
   // Anchor feedback coordinates to the crop as it was when the session began.
   @State private var feedbackBase = ScreenshotHistory()
@@ -81,7 +84,7 @@ struct ScreenshotEditorView: View {
   @State private var copyFailed = false
   @State private var recognizedCrop: CGRect?
   @State private var retryAction: Retry = .preview
-  private enum Retry { case preview, save, finish }
+  private enum Retry { case preview, save, finish, studio }
   @State private var recognitionTask: Task<Void, Never>?
   @FocusState private var editingText: Bool
 
@@ -191,49 +194,85 @@ struct ScreenshotEditorView: View {
     HStack(spacing: 4) {
       ForEach(ScreenshotAction.allCases, id: \.self) { option in
         Button { openAction(option) } label: {
-          Label(option.title(app), systemImage: option.symbol)
-            .padding(.horizontal, 9).frame(height: 30)
+          Group {
+            if compact { Image(systemName: option.symbol).frame(width: 24) }
+            else if action != nil { Text(option.title(app)) }
+            else { Label(option.title(app), systemImage: option.symbol) }
+          }.padding(.horizontal, 7).frame(height: 30)
         }.buttonStyle(CaptureButtonStyle(selected: action == option))
           .disabled(original == nil)
-          .help(option == .translate
-            ? app.tr("识别文字后发送原文与目标语言", "Send extracted text and target language for translation")
-            : (option == .ask ? app.tr("根据文字提问，发送图片前先预览", "Ask about text or preview an image request")
-                              : app.tr("在本机标注位置与说明", "Mark positions and record notes on this Mac")))
+          .keyboardShortcut(option == .table && shortcutsEnabled ? KeyboardShortcut("g", modifiers: [.shift, .command]) : nil)
+          .accessibilityLabel(option.title(app))
+          .help(actionHelp(option))
+      }
+      if action == nil {
+        Divider().frame(height: 16)
+        Button { addImage() } label: {
+          Label(app.tr("加入工作台", "Add to Studio"), systemImage: "rectangle.stack.badge.plus")
+            .padding(.horizontal, 7).frame(height: 30)
+        }.buttonStyle(CaptureButtonStyle())
+          .disabled(original == nil || resizeStart != nil || shape != nil || !stroke.isEmpty)
+          .keyboardShortcut(shortcutsEnabled ? KeyboardShortcut(.return, modifiers: [.shift, .command]) : nil)
+          .help(app.tr("将当前标注图加入工作台 ⇧⌘↩", "Add the annotated crop to Studio ⇧⌘↩"))
       }
     }.font(.system(size: 13, weight: .semibold))
       .padding(3).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 11))
   }
 
+  private func actionHelp(_ option: ScreenshotAction) -> String {
+    switch option {
+    case .translate:
+      let receiver = conversation?.service ?? app.configurations.current
+      let destination = receiver?.testStatus == .passed ? receiver?.receiver : nil
+      return app.tr("翻译将发送勾选的原文和目标语言", "Translate sends checked passages and the target language")
+        + (destination.map { " → " + $0 } ?? "")
+    case .ask: return app.tr("根据文字提问，发送图片前先预览", "Ask about text or preview an image request")
+    case .feedback: return app.tr("在本机标注位置与说明", "Mark positions and record notes on this Mac")
+    case .table: return app.tr("本机提取规则表格 ⇧⌘G", "Read a regular table on device ⇧⌘G")
+    }
+  }
+
   private func workspacePanel(_ selected: ScreenshotAction) -> some View {
     let margin: CGFloat = 10
-    let width = min(382, screenSize.width - margin * 2)
-    let height = min(540, screenSize.height - margin * 2)
+    let readingTable = selected == .table
+    let width = min(readingTable ? 896 : 382, screenSize.width - margin * 2)
+    let height = min(readingTable ? 720 : 540, screenSize.height - margin * 2)
     let rightSpace = screenSize.width - canvasRect.maxX
     let preferRight = rightSpace >= canvasRect.minX
     let onRight = panelOpposite ? !preferRight : preferRight
     let preferredX = onRight ? canvasRect.maxX + margin : canvasRect.minX - width - margin
-    let x = min(max(margin, preferredX), screenSize.width - width - margin)
+    let x = readingTable ? (screenSize.width - width) / 2 : min(max(margin, preferredX), screenSize.width - width - margin)
     // If neither side fits, use room above or below before covering the crop.
     let verticalRoom = max(canvasRect.minY, screenSize.height - canvasRect.maxY)
-    let useVertical = !panelOpposite && max(rightSpace, canvasRect.minX) < width && verticalRoom >= 260
+    let useVertical = !readingTable && !panelOpposite && max(rightSpace, canvasRect.minX) < width && verticalRoom >= 260
     let actualHeight = useVertical ? min(height, verticalRoom - margin * 2) : height
     let preferredY = useVertical
       ? (canvasRect.minY >= screenSize.height - canvasRect.maxY ? canvasRect.minY - actualHeight - margin : canvasRect.maxY + margin)
       : canvasRect.midY - height / 2
-    let y = min(max(margin, preferredY), screenSize.height - actualHeight - margin)
+    let y = readingTable ? (screenSize.height - height) / 2 : min(max(margin, preferredY), screenSize.height - actualHeight - margin)
     return VStack(alignment: .leading, spacing: 10) {
       HStack {
         actionBar
         Spacer(minLength: 0)
-        Button { panelOpposite.toggle() } label: { Image(systemName: "arrow.left.arrow.right") }
-          .help(app.tr("面板移到另一侧", "Move panel to the other side"))
+        if !readingTable {
+          Button { panelOpposite.toggle() } label: { Image(systemName: "arrow.left.arrow.right") }
+            .help(app.tr("面板移到另一侧", "Move panel to the other side"))
+        }
         Button { closeAction() } label: { Image(systemName: "xmark") }
           .help(app.tr("返回截图 Esc", "Back to capture Esc"))
       }.buttonStyle(.borderless)
       Divider()
-      if selected == .feedback, let feedback { FeedbackPanel(session: feedback) }
-      else if let conversation {
-        ScrollView { ScreenshotConversationPanel(session: conversation, action: selected).id(selected) }
+      if selected == .feedback, let feedback {
+        FeedbackPanel(session: feedback, saveCapture: saveBeforeStudio)
+      }
+      else if readingTable, let tableImage {
+        ScreenshotTablePanel(image: tableImage, grid: $table, tr: app.tr, copy: app.delivery.copyText) { tsv in
+          addText(tsv, isTable: true)
+        }
+      } else if let conversation {
+        ScrollView {
+          ScreenshotConversationPanel(session: conversation, action: selected, addText: { addText($0) }).id(selected)
+        }
           .frame(maxWidth: .infinity, alignment: .leading)
       }
     }.padding(12).frame(width: width, height: actualHeight, alignment: .topLeading)
@@ -254,8 +293,14 @@ struct ScreenshotEditorView: View {
         feedbackBasePixels = pixelRect
         appliedFeedbackCrop = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         appliedFeedbackCovers = []
-        feedback = FeedbackSession(image: image, app: app)
+        feedback = FeedbackSession(image: image, app: app, source: .init(imageURL, frame: selection(for: image).frame))
       }
+    case .table:
+      guard let image = render() else {
+        error = app.tr("无法读取选区图，请重试。", "Could not read the crop. Try again.")
+        return
+      }
+      tableImage = image
     case .translate, .ask:
       if conversation == nil {
         guard let image = render() else { return }
@@ -267,7 +312,12 @@ struct ScreenshotEditorView: View {
   }
 
   private func closeAction() {
-    feedback?.cancelVoice(); conversation?.close()
+    feedback?.cancelVoice(); conversation?.close(); tableImage = nil
+    applyFeedbackEdits()
+    action = nil
+  }
+
+  private func applyFeedbackEdits() {
     if action == .feedback, let document = feedback?.document,
        document.crop != appliedFeedbackCrop || document.covers != appliedFeedbackCovers {
       // Rebuild from the entry state so undoing or adjusting a cover inside
@@ -284,10 +334,9 @@ struct ScreenshotEditorView: View {
       history = edited
       appliedFeedbackCrop = document.crop
       appliedFeedbackCovers = document.covers
-      conversation = nil; recognizedCrop = nil; recognizedText = ""; hasRecognitionResult = false
+      conversation = nil; table = nil; recognizedCrop = nil; recognizedText = ""; hasRecognitionResult = false
       needsSave = true; _ = updatePreview()
     }
-    action = nil
   }
 
   private var toolbar: some View {
@@ -430,6 +479,7 @@ struct ScreenshotEditorView: View {
               switch retryAction {
               case .save: save()
               case .finish: finish()
+              case .studio: addImage()
               case .preview: _ = updatePreview()
               }
             }
@@ -492,11 +542,20 @@ struct ScreenshotEditorView: View {
           .scrollContentBackground(.hidden).padding(8).frame(height: 180)
           .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
           .accessibilityLabel(app.tr("识别结果，可编辑", "Recognized text, editable"))
-          .onChange(of: recognizedText) { _, _ in copiedText = false; copyFailed = false }
+          .onChange(of: recognizedText) { _, _ in copiedText = false; copyFailed = false; textStudioError = nil }
+        if let textStudioError { Text(textStudioError).font(.caption).foregroundStyle(SettingsTheme.warning) }
         if copyFailed {
           Text(app.tr("复制失败，文字已保留，请重试。", "Copy failed. Your edits are intact. Try again."))
             .font(.caption).foregroundStyle(SettingsTheme.warning)
         }
+      }
+      if !isRecognizing && hasRecognitionResult {
+        Button {
+          textStudioError = addText(recognizedText)
+          if textStudioError == nil { showingText = false }
+        } label: {
+          Label(app.tr("文字加入工作台", "Add text to Studio"), systemImage: "rectangle.stack.badge.plus")
+        }.disabled(recognizedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       }
       HStack {
         Button(app.tr("返回截图", "Back")) { showingText = false }
@@ -516,6 +575,7 @@ struct ScreenshotEditorView: View {
   }
 
   private func extractText(force: Bool = false) {
+    textStudioError = nil
     if !force, recognizedCrop == pixelRect, hasRecognitionResult {
       _ = commitText(); copiedText = false; copyFailed = false
       return
@@ -552,7 +612,7 @@ struct ScreenshotEditorView: View {
   }
 
   private func load() {
-    closeAction(); conversation = nil; feedback = nil; panelOpposite = false
+    closeAction(); conversation = nil; feedback = nil; table = nil; panelOpposite = false
     recognitionTask?.cancel(); showingText = false
     original = nil; preview = nil; history = ScreenshotHistory(); shape = nil; stroke = []; liveFrame = nil
     resizeStart = nil; dragImage = nil; toolbarPosition = nil; recognizedCrop = nil; ignoringDrag = false
@@ -706,7 +766,7 @@ struct ScreenshotEditorView: View {
 
   private func didEdit() {
     recognizedCrop = nil; recognizedText = ""; hasRecognitionResult = false
-    conversation?.close(); conversation = nil; feedback?.cancelVoice(); feedback = nil
+    conversation?.close(); conversation = nil; feedback?.cancelVoice(); feedback = nil; table = nil
     needsSave = true; error = nil; saved = false; retryAction = .preview
     _ = updatePreview()
   }
@@ -737,9 +797,16 @@ struct ScreenshotEditorView: View {
     return true
   }
 
-  private func persist() -> Bool {
+  private func selection(for image: CGImage) -> ScreenshotSelection {
+    let screen = app.capture.placement?.screenFrame ?? CGRect(origin: .zero, size: screenSize)
+    let frame = CGRect(x: screen.minX + canvasRect.minX, y: screen.maxY - canvasRect.maxY,
+                       width: canvasRect.width, height: canvasRect.height)
+    return ScreenshotSelection(image: image, frame: frame, screenFrame: screen)
+  }
+
+  private func persist(image supplied: CGImage? = nil) -> Bool {
     guard needsSave else { return original != nil }
-    guard let image = render() else {
+    guard let image = supplied ?? render() else {
       error = app.tr("无法生成标注图片，请重试。", "Could not render annotations. Try again.")
       return false
     }
@@ -750,16 +817,52 @@ struct ScreenshotEditorView: View {
       return false
     }
     preview = NSImage(cgImage: image, size: canvasSize)
-    let screen = app.capture.placement?.screenFrame ?? CGRect(origin: .zero, size: screenSize)
-    let frame = CGRect(x: screen.minX + canvasRect.minX, y: screen.maxY - canvasRect.maxY,
-                       width: canvasRect.width, height: canvasRect.height)
-    let selection = ScreenshotSelection(image: image, frame: frame, screenFrame: screen)
-    guard app.capture.replaceImage(at: imageURL, pngData: data, selection: selection) else {
+    guard app.capture.replaceImage(at: imageURL, pngData: data, selection: selection(for: image)) else {
       error = app.capture.lastError ?? app.tr("保存标注失败，请重试。", "Could not save annotations. Try again.")
       return false
     }
+    feedback?.captureSaved(data)
     needsSave = false; error = nil; saved = false
     return true
+  }
+
+  // Sending text also closes this window. Commit any edits to Latest Result first.
+  private func saveBeforeStudio() -> String? {
+    guard !discarding else { return app.tr("截图已关闭。", "The capture was closed.") }
+    applyFeedbackEdits()
+    guard persist() else {
+      let detail = error ?? app.tr("未能保存最近截图。", "Could not save the latest capture.")
+      error = nil
+      return detail
+    }
+    return nil
+  }
+
+  private var studioFailure: String {
+    app.studio.error ?? app.tr("加入工作台失败，请重试。", "Could not add to Studio. Try again.")
+  }
+
+  private func addText(_ text: String, isTable: Bool = false) -> String? {
+    guard !discarding, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      return app.tr("请先选取文字。", "Select text first.")
+    }
+    if let problem = saveBeforeStudio() { return problem }
+    guard app.addToStudio(kind: isTable ? .table : .text, text: text) else { return studioFailure }
+    discarding = true
+    return nil
+  }
+
+  private func addImage() {
+    guard commitText() else { return }
+    retryAction = .studio
+    guard let image = render() else {
+      error = app.tr("无法生成标注图片，请重试。", "Could not render annotations. Try again.")
+      return
+    }
+    guard persist(image: image) else { return }
+    guard app.addToStudio(kind: .image, text: "", image: image) else { error = studioFailure; return }
+    // The Studio callback closes the editor after a successful save. Do not run the Copy completion path.
+    discarding = true
   }
 
   private func finish() {

@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -10,7 +11,34 @@ struct FeedbackNote: Identifiable, Equatable, Codable {
 }
 
 struct FeedbackDocument: Equatable, Codable {
+  // A restored draft may only update the exact capture it was created from.
+  struct Source: Equatable, Codable {
+    let name: String
+    let frame: CGRect
+    var digest: Data?
+
+    init(_ url: URL, frame: CGRect) {
+      self.name = url.lastPathComponent
+      self.frame = frame
+      self.digest = Self.digest(of: url)
+    }
+
+    private static func digest(of url: URL) -> Data? {
+      guard let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+            info.isRegularFile == true, info.isSymbolicLink != true,
+            let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+      return Data(SHA256.hash(data: data))
+    }
+
+    func matches(_ url: URL) -> Bool {
+      name == url.lastPathComponent && digest != nil && Self.digest(of: url) == digest
+    }
+
+    mutating func saved(_ data: Data) { digest = Data(SHA256.hash(data: data)) }
+  }
+
   let id: UUID
+  var source: Source?
   var crop: CGRect
   var notes: [FeedbackNote] = []
   var covers: [CGRect] = []
