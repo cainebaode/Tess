@@ -37,6 +37,9 @@ enum SessionPhase: Equatable {
   @ObservationIgnored private let localStore: LocalStore
   @ObservationIgnored private var pendingCaptureDeletions: Set<String> = []
   var storageRecoveryAvailable: Bool { localStore.hasRecoveryFiles || configurations.hasRecoveryFiles }
+  var librarySaveFailed: Bool {
+    localStore.failedWrites.contains(Self.projectsFile) || localStore.failedWrites.contains(Self.snippetsFile)
+  }
   var onClearWorkspaceDrafts: (() throws -> Void)?
   var openSelectionRewrite: (() -> Void)?
   var openResult: (() -> Void)?
@@ -57,6 +60,14 @@ enum SessionPhase: Equatable {
   private var cleanupTimer: Timer?
   private var interruptedObservers: [NSObjectProtocol] = []
   private var snapshot: AppPreferences?
+  private static let projectsFile = "vocabulary-projects.json"
+  private static let snippetsFile = "voice-snippets.json"
+  private(set) var vocabularyProjects = VocabularyProjects()
+  private(set) var snippets: [VoiceSnippet] = []
+  @ObservationIgnored private var recordingSnippets: [VoiceSnippet] = []
+  var currentVocabulary: SpeechVocabulary {
+    vocabularyProjects.selected?.vocabulary ?? preferences.speechVocabulary ?? SpeechVocabulary()
+  }
   private var speechPrompt = SpeechPromptSnapshot(context: nil, memoryIDs: [], omittedCount: 0)
   private var speechTargetID: String?
   private var speechTargetName: String?
@@ -182,6 +193,12 @@ enum SessionPhase: Equatable {
     if case .value(let value) = store.read(AppPreferences.self, name: "preferences.json") { loadedPreferences = value }
     loadedPreferences.migrate()
     preferences = loadedPreferences
+    if case .value(let projects) = store.read(VocabularyProjects.self, name: Self.projectsFile, validating: \.isValid) {
+      vocabularyProjects = projects
+    }
+    if case .value(let items) = store.read([VoiceSnippet].self, name: Self.snippetsFile, validating: VoiceSnippet.validLibrary) {
+      snippets = items
+    }
     if case .value(let memories) = store.read([SpeechMemory].self, name: SpeechLearning.fileName) {
       speechMemories = memories.filter(\.isValid)
     }
@@ -270,10 +287,24 @@ enum SessionPhase: Equatable {
     preferences.microphoneID = recorder.selectedDeviceID
     persist(preferences, name: "preferences.json")
   }
+  @discardableResult func saveSnippets(_ items: [VoiceSnippet]) -> Bool {
+    guard VoiceSnippet.validLibrary(items), persist(items, name: Self.snippetsFile) else { return false }
+    snippets = items
+    return true
+  }
+  @discardableResult func saveProjects(_ projects: VocabularyProjects) -> Bool {
+    guard projects.isValid, persist(projects, name: Self.projectsFile) else { return false }
+    vocabularyProjects = projects
+    return true
+  }
   @discardableResult func saveVocabulary(_ vocabulary: SpeechVocabulary) -> Bool {
-    guard vocabulary.scene.count <= 240, vocabulary.words.count <= SpeechVocabulary.wordLimit,
-          vocabulary.words.allSatisfy(\.isValid), Set(vocabulary.words.map(\.id)).count == vocabulary.words.count,
-          Set(vocabulary.words.map { $0.spelling.lowercased() }).count == vocabulary.words.count else { return false }
+    guard vocabulary.isValid else { return false }
+    if let id = vocabularyProjects.selectedID {
+      var next = vocabularyProjects
+      guard let index = next.projects.firstIndex(where: { $0.id == id }) else { return false }
+      next.projects[index].vocabulary = vocabulary
+      return saveProjects(next)
+    }
     var next = preferences
     next.speechVocabulary = vocabulary
     guard persist(next, name: "preferences.json") else { return false }
@@ -281,7 +312,7 @@ enum SessionPhase: Equatable {
     return true
   }
   @discardableResult func saveWord(_ word: SpeechWord) -> Bool {
-    var vocabulary = preferences.speechVocabulary ?? SpeechVocabulary()
+    var vocabulary = currentVocabulary
     if let index = vocabulary.words.firstIndex(where: { $0.id == word.id }) { vocabulary.words[index] = word }
     else { vocabulary.words.append(word) }
     return saveVocabulary(vocabulary)
@@ -395,6 +426,8 @@ enum SessionPhase: Equatable {
     hudScreenID = target?.screenID
     if !isPracticing { hideWindows?() }
     snapshot = preferences
+    snapshot?.speechVocabulary = currentVocabulary
+    recordingSnippets = selectedMode == .raw && !localPreview && !practicing && !attachingToScreenshot ? snippets : []
     snapshot?.textMode = selectedMode
     snapshot?.asrModel = asr.selectedModel
     speechTargetID = target?.applicationID
@@ -507,6 +540,7 @@ enum SessionPhase: Equatable {
     retryExpiry = Task { [weak self] in
       do { try await Task.sleep(for: .seconds(600)) } catch { return }
       self?.retryAudio = nil
+      self?.recordingSnippets = []
     }
     phase = .transcribing
     status = tr("正在转写…", "Transcribing…")
@@ -597,7 +631,7 @@ enum SessionPhase: Equatable {
   }
 
   func reprocess() {
-    guard !busy, var current = result, !current.original.isEmpty else { return }
+    guard !busy, var current = result, !current.original.isEmpty, current.origin != "snippet" else { return }
     stopSpeechObservation(); clearLearningReview()
     // Reprocessing creates model-generated text, never human recognition feedback.
     current.speechLearningExcluded = true
@@ -615,7 +649,9 @@ enum SessionPhase: Equatable {
     retryAudio = nil; retryExpiry?.cancel()
     let id = UUID(); sessionID = id
     phase = .processing
-    snapshot = preferences; snapshotConfig = configurations.current.flatMap { $0.testStatus == .passed ? $0 : nil }
+    snapshot = preferences
+    snapshot?.speechVocabulary = currentVocabulary
+    snapshotConfig = configurations.current.flatMap { $0.testStatus == .passed ? $0 : nil }
     snapshotKey = snapshotConfig.flatMap { try? configurations.apiKey(for: $0) }
     hotkeys.enableEscape(true)
     task = Task { [weak self] in await self?.processCurrent(id: id, automatic: false) }
@@ -625,7 +661,23 @@ enum SessionPhase: Equatable {
     guard let current = draft else { return }
     let mode = current.mode
     processingAutomatic = automatic
-    let correction = snapshot?.correctsContext(for: mode) == true ? (snapshot?.speechVocabulary ?? SpeechVocabulary()) : nil
+    // Only a final basic dictation can expand. Check the live library too so
+    // deleting or disabling a snippet also revokes a pending recording/retry.
+    if automatic, current.origin == "voice", mode == .raw,
+       let snippet = VoiceSnippet.match(current.original, in: recordingSnippets), snippets.contains(snippet) {
+      draft?.origin = "snippet"
+      draft?.output = snippet.text
+      draft?.speechLearningExcluded = true
+      snapshot?.contextCorrectionModes = []
+      if snippet.previewFirst || preferences.alwaysPreview { snapshot?.alwaysPreview = true }
+      await completeCurrent(id: id, automatic: true)
+      return
+    }
+    // Recognition uses its original snapshot, but do not forward a revoked
+    // scene, a removed word, or a newly selected project's data to a service.
+    let useCorrection = snapshot?.correctsContext(for: mode) == true && preferences.correctsContext(for: mode)
+    let vocabulary = snapshot?.speechVocabulary == currentVocabulary ? currentVocabulary : SpeechVocabulary()
+    let correction = useCorrection ? vocabulary : nil
     if mode != .raw || correction != nil {
       phase = .processing
       status = tr("正在处理文字…", "Processing text…")
@@ -671,13 +723,15 @@ enum SessionPhase: Equatable {
       let observation = makeSpeechObservation(for: completed)
       let outcome = await delivery.deliverVoice(text: completed.output, target: target, observation: observation)
       guard sessionID == id, !Task.isCancelled else { return }
-      var message = deliveryMessage(outcome)
+      var message = (completed.origin == "snippet" ? tr("常用片段 · ", "Snippet · ") : "") + deliveryMessage(outcome)
       if completed.message?.isEmpty == false, completed.output == completed.original {
         message = tr("本次使用原文。", "Using the original transcript. ") + message
       }
       if completed.message?.isEmpty == false { message += " " + (completed.message ?? "") }
       finish(message, showResult: outcome.isUnavailable, showStatus: true,
              feedback: outcome.isCopied ? .copied : outcome.isUnavailable ? .failed : .completed)
+    } else if completed.origin == "snippet" {
+      finish(tr("片段已展开，尚未输入。请检查后复制或选择输入位置。", "Snippet ready. Review, then copy or choose a destination."), showResult: true)
     } else { finish(completed.message ?? tr("结果已保留，请检查后使用。", "Result saved. Review before using."), showResult: true) }
     if completed.imageName == nil { replaceDraft(nil); persistResult() }
   }
@@ -1004,6 +1058,7 @@ enum SessionPhase: Equatable {
     recorder.cancel(); asr.cancel(); capture.cancel()
     asr.setRecording(false)
     retryAudio = nil; retryExpiry?.cancel(); snapshotKey = nil; target = nil; pendingInsertion = nil
+    recordingSnippets = []
     phase = .idle
     status = tr("已取消，已完成的文字仍可恢复。", "Cancelled. Completed text remains available.")
     hudFeedback = .cancelled
@@ -1046,6 +1101,7 @@ enum SessionPhase: Equatable {
     stopLiveTranscription()
     let wasPracticing = isPracticing
     if wasPracticing { retryAudio = nil; retryExpiry?.cancel() }
+    if retryAudio == nil { recordingSnippets = [] }
     isPracticing = false
     phase = .idle; sessionID = nil; task = nil; snapshotKey = nil; target = nil; pendingInsertion = nil
     asr.setRecording(false)
@@ -1161,7 +1217,10 @@ enum SessionPhase: Equatable {
     NSWorkspace.shared.open(localStore.recoveryDirectory)
   }
   private func updateStorageNotice() {
-    if !localStore.failedWrites.isEmpty || configurations.hasSaveFailure {
+    if librarySaveFailed {
+      storageNotice = tr("片段或项目词库未保存，仍沿用原内容。请检查可用空间，再回到原处保存更改。",
+                         "Snippet or project changes could not be saved. Check free space and save again in the editor. Previous content is unchanged.")
+    } else if !localStore.failedWrites.isEmpty || configurations.hasSaveFailure {
       storageNotice = tr("本地保存失败，当前内容仍在面板中。请先复制重要文字，检查可用空间后重试保存。",
                          "Local save failed. Your current content remains in the panel. Copy important text, check free space, then retry saving.")
     } else if !localStore.unreadableNames.isEmpty || configurations.hasUnreadableFiles {

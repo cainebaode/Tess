@@ -21,6 +21,12 @@ struct SpeechVocabulary: Codable, Equatable, Sendable {
     static let wordLimit = 50
     static let contextLimit = 2_000
 
+    var isValid: Bool {
+        scene.count <= 240 && words.count <= Self.wordLimit && words.allSatisfy(\.isValid)
+            && Set(words.map(\.id)).count == words.count
+            && Set(words.map { $0.spelling.lowercased() }).count == words.count
+    }
+
     var activeWords: [SpeechWord] {
         enabled ? Array(words.filter { $0.enabled && $0.isValid }.prefix(Self.wordLimit)) : []
     }
@@ -42,6 +48,73 @@ struct SpeechVocabulary: Codable, Equatable, Sendable {
             ([word.spelling] + word.aliases).contains { original.localizedCaseInsensitiveContains($0) }
         }
         return copy
+    }
+}
+
+struct VocabularyProject: Codable, Equatable, Identifiable, Sendable {
+    var id = UUID()
+    var name: String
+    var vocabulary: SpeechVocabulary
+}
+
+struct VocabularyProjects: Codable, Equatable, Sendable {
+    var projects: [VocabularyProject] = []
+    // A nil selection uses the pre-existing vocabulary in preferences.
+    var selectedID: UUID? = nil
+    var selected: VocabularyProject? { projects.first { $0.id == selectedID } }
+
+    var isValid: Bool {
+        let names = projects.map { $0.name.lowercased() }
+        return (selectedID == nil || selected != nil)
+            && Set(projects.map(\.id)).count == projects.count && Set(names).count == names.count
+            && names.allSatisfy { !$0.isEmpty && $0.count <= 40 && $0 == $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                && !$0.contains(where: \.isNewline) && $0 != "默认词库" && $0 != "default vocabulary" }
+            && projects.allSatisfy { $0.vocabulary.isValid }
+    }
+}
+
+struct VocabularyImport {
+    enum Status { case ready, duplicate, conflict, invalid, full }
+    struct Row: Identifiable {
+        let id: Int
+        let word: SpeechWord
+        let status: Status
+    }
+    let rows: [Row]
+    var additions: [SpeechWord] { rows.compactMap { $0.status == .ready ? $0.word : nil } }
+
+    init(_ source: String, into vocabulary: SpeechVocabulary) {
+        var spellings = Set(vocabulary.words.map { $0.spelling.lowercased() })
+        var variants = Set(vocabulary.words.flatMap(\.aliases).map { $0.lowercased() })
+        var remaining = SpeechVocabulary.wordLimit - vocabulary.words.count
+        var preview: [Row] = []
+        for (index, line) in source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated() {
+            guard !line.allSatisfy(\.isWhitespace) else { continue }
+            let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+            let aliases = fields.count > 2 ? fields[2].split(whereSeparator: { ",，、".contains($0) })
+                .map { $0.trimmingCharacters(in: .whitespaces) } : []
+            let word = SpeechWord(spelling: fields[0], meaning: fields.count > 1 ? fields[1] : "", aliases: aliases)
+            let key = word.spelling.lowercased()
+            let keys = Set(aliases.map { $0.lowercased() })
+            let status: Status
+            if fields.count > 3 || !word.isValid {
+                status = .invalid
+            } else if spellings.contains(key) {
+                status = .duplicate
+            } else if variants.contains(key) || keys.contains(key) || keys.count != aliases.count
+                        || !keys.isDisjoint(with: spellings) || !keys.isDisjoint(with: variants) {
+                status = .conflict
+            } else if remaining <= 0 {
+                status = .full
+            } else {
+                status = .ready
+                spellings.insert(key)
+                variants.formUnion(keys)
+                remaining -= 1
+            }
+            preview.append(Row(id: index + 1, word: word, status: status))
+        }
+        rows = preview
     }
 }
 

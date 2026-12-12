@@ -473,6 +473,8 @@ enum ASRError: Error { case silence, isolatedFailure, busy, modelNotReady }
         try await checkIndependentDraft(root: root)
         try await checkPromptPreferences(root: root)
         try await checkSpeechOptimizations(root: root)
+        try await checkVoiceSnippets(root: root)
+        try await checkVocabularyProjects(root: root)
         try await SpeechLearningCheck.run(root: root)
 
         // Local notifications exercise production observer routing without sleeping the Mac.
@@ -751,6 +753,195 @@ enum ASRError: Error { case silence, isolatedFailure, busy, modelNotReady }
         late.app.shutdown()
 
         print("Interaction checks passed against production AppModel: immediate target tracking stop on cancellation, finish and recapture with a late delivery retained; sleep/session interruption and recovery with shortcut suspension preserved, live preview revisions, cancellation/reentry and final-only delivery, target-before-hide, voice/retry delivery, timed HUD dismissal and recording reentry, Always preview, explicit image annotation, capture cancellation/failures/retry, and cancelled late capture after reentry. Only isolated files and external-service substitutes used; no microphone, permissions, clipboard, Keychain or API calls.")
+    }
+
+    private static func checkVoiceSnippets(root: URL) async throws {
+        let command = "插入我的验收模板。"
+        let body = "  环境：Mac\n\n  步骤：\t手动确认 ✅\n"
+        var item = VoiceSnippet(name: "验收模板", text: body)
+        let english = VoiceSnippet(name: "Weekly Report", text: "Insert my weekly report.")
+        let items = [item, english]
+        precondition(VoiceSnippet.match("  插入我的 验收模板。 ", in: items) == item)
+        precondition(VoiceSnippet.match("INSERT MY   weekly report.", in: items) == english)
+        for raw in ["验收模板", "插入验收模板", "请插入我的验收模板", "不是插入我的验收模板。", "插入我的验收模板吗？",
+                    "插入我的验收模板？", "“插入我的验收模板”", "插入我的验收模板，然后修改", "插入我的\n验收模板",
+                    "insert myweekly report", "Insert my weekly report?", "Do not insert my weekly report."] {
+            precondition(VoiceSnippet.match(raw, in: items) == nil)
+        }
+        precondition(VoiceSnippet.match(command, in: [item, item]) == nil)
+        precondition(!VoiceSnippet.validLibrary(items + [VoiceSnippet(name: "weekly  REPORT", text: body)]))
+        precondition(!VoiceSnippet.validLibrary([VoiceSnippet(name: "？", text: body)]))
+        precondition(!VoiceSnippet.validLibrary([VoiceSnippet(name: "空白", text: "  \n")]))
+        precondition(!VoiceSnippet.validLibrary([VoiceSnippet(name: "过长", text: String(repeating: "文", count: 8_001))]))
+        let scenario = try Scenario(root: root)
+        let app = scenario.app
+        precondition(app.snippets.isEmpty && app.saveSnippets(items))
+        precondition(!app.saveSnippets(items + items) && app.snippets == items)
+        app.preferences.speechLearningEnabled = true
+        app.preferences.contextCorrectionModes = [.raw]
+        if let endpoint = ProcessInfo.processInfo.environment["TESS_TEST_TEXT_URL"] {
+            var config = APIPreset.all.first { $0.id == "ollama" }!.configuration()
+            config.baseURL = endpoint
+            config.modelID = "slow" // Entering the service would time out the check.
+            precondition(app.configurations.save(config))
+            let saved = app.configurations.configurations[0]
+            precondition(app.configurations.markTested(saved, result: TextResult(original: "样例", output: "结果", modelID: "slow")))
+            precondition(app.configurations.setCurrent(saved.id))
+        }
+        app.asr.transcripts = [.success(command)]
+        try await record(scenario)
+        precondition(app.result?.origin == "snippet" && app.result?.original == command)
+        precondition(app.result?.output.utf8.elementsEqual(body.utf8) == true)
+        precondition(app.delivery.delivered.isEmpty && scenario.openedResults == 1 && !app.hudSnapshot.includesEditing)
+        precondition(!app.canSubmitSpeechEdit && app.result?.speechBaseline == nil && app.asr.contexts.allSatisfy { $0 == nil })
+        app.reprocess()
+        precondition(!app.busy && app.result?.output == body)
+        app.editOutput("改过的模板")
+        precondition(app.snippets == items && app.learningReview == nil)
+        app.useOriginal()
+        precondition(app.result?.output == command)
+
+        item.previewFirst = false
+        precondition(app.saveSnippets([item]))
+        app.asr.transcripts = [.success(command), .failure(ASRError.isolatedFailure), .success(command)]
+        try await record(scenario)
+        precondition(app.delivery.delivered == [body] && app.preferences.correctsContext(for: .raw))
+        try await record(scenario)
+        precondition(app.canRetryTranscription)
+        app.preferences.alwaysPreview = true
+        app.retryTranscription()
+        try await waitFor("retry respects newly enabled preview") { !app.busy }
+        precondition(app.result?.output == body && app.delivery.delivered == [body] && scenario.openedResults == 2)
+
+        app.preferences.contextCorrectionModes = []
+        app.preferences.alwaysPreview = false
+        app.asr.transcripts = [.success(command), .success(command)]
+        app.startRecording(localPreview: true)
+        try await waitFor("local trial started") { app.isRecording }
+        app.stopRecording()
+        try await waitFor("local trial finished") { !app.busy }
+        precondition(app.result?.output == command && app.delivery.delivered == [body])
+        app.startRecording()
+        try await waitFor("before revocation") { app.isRecording }
+        item.enabled = false
+        precondition(app.saveSnippets([item]))
+        app.stopRecording()
+        try await waitFor("revoked mid-session") { !app.busy }
+        precondition(app.delivery.delivered == [body, command] && app.result?.origin == "voice")
+        item.enabled = true
+        precondition(app.saveSnippets([item]))
+        app.newText()
+        app.editManualText(command)
+        app.processManual()
+        try await waitFor("manual command stays literal") { !app.busy }
+        precondition(app.result?.origin == "manual" && app.result?.output == command)
+        app.clearTemporaryContent()
+        app.shutdown()
+        let restored = AppModel()
+        precondition(restored.snippets == [item] && restored.result == nil)
+        precondition(restored.saveSnippets([]))
+        restored.shutdown()
+
+        let attached = try Scenario(root: root)
+        precondition(attached.app.saveSnippets(items))
+        attached.app.asr.transcripts = [.success(command)]
+        try await record(attached, attaching: true)
+        precondition(attached.app.result?.origin == "screenshot" && attached.app.result?.output == command)
+        attached.app.shutdown()
+        print("V2.2 snippets passed: exact commands, local preview, direct delivery, retry, revocation, screenshot and manual isolation, persistence.")
+    }
+
+    private static func checkVocabularyProjects(root: URL) async throws {
+        let scenario = try Scenario(root: root)
+        let app = scenario.app
+        let original = SpeechVocabulary(enabled: true, scene: "默认场景", words: [SpeechWord(spelling: "DefaultWord")])
+        precondition(app.saveVocabulary(original))
+        let a = VocabularyProject(name: "项目 A", vocabulary: SpeechVocabulary(enabled: true, scene: "场景 A"))
+        let b = VocabularyProject(name: "项目 B", vocabulary: SpeechVocabulary(enabled: true, scene: "场景 B"))
+        precondition(app.saveProjects(VocabularyProjects(projects: [a, b], selectedID: a.id)))
+        precondition(app.saveWord(SpeechWord(spelling: "PRD", meaning: "产品需求", aliases: ["PLD"])))
+        precondition(app.preferences.speechVocabulary == original)
+        app.asr.transcripts = [.success("第一段"), .success("第二段"), .success("第三段")]
+        app.startRecording()
+        try await waitFor("project A") { app.isRecording }
+        var library = app.vocabularyProjects
+        library.selectedID = b.id
+        precondition(app.saveProjects(library) && app.currentVocabulary == b.vocabulary)
+        app.stopRecording()
+        try await waitFor("project switch between start and final") { !app.busy }
+        precondition(app.asr.contexts.allSatisfy { $0 == "背景：场景 A\nPRD（产品需求）" })
+        try await record(scenario)
+        precondition(app.asr.contexts.last! == "背景：场景 B")
+        var off = app.currentVocabulary
+        off.enabled = false
+        precondition(app.saveVocabulary(off))
+        try await record(scenario)
+        precondition(app.asr.contexts.last! == nil && app.preferences.speechVocabulary == original)
+        app.clearTemporaryContent()
+        app.shutdown()
+        let restored = AppModel()
+        precondition(restored.currentVocabulary == off && restored.vocabularyProjects.selectedID == b.id)
+        precondition(restored.vocabularyProjects.projects.first?.vocabulary.words.first?.spelling == "PRD")
+        var next = restored.vocabularyProjects
+        next.selectedID = nil
+        precondition(restored.saveProjects(next) && restored.currentVocabulary == original)
+        next.selectedID = UUID()
+        precondition(!restored.saveProjects(next) && restored.currentVocabulary == original)
+        if let endpoint = ProcessInfo.processInfo.environment["TESS_TEST_TEXT_URL"] {
+            var config = APIPreset.all.first { $0.id == "ollama" }!.configuration()
+            config.baseURL = endpoint
+            config.modelID = "project-check"
+            precondition(restored.configurations.save(config))
+            let saved = restored.configurations.configurations[0]
+            precondition(restored.configurations.markTested(saved, result: TextResult(original: "样例", output: "结果", modelID: "project-check")))
+            precondition(restored.configurations.setCurrent(saved.id))
+            restored.preferences.contextCorrectionModes = [.raw]
+            next.selectedID = a.id
+            precondition(restored.saveProjects(next))
+            restored.newText()
+            restored.editManualText("项目 PRD")
+            restored.processManual()
+            try await waitFor("active project material") { !restored.busy }
+            precondition(restored.result?.correction?.corrected == "项目 PRD")
+            restored.asr.transcripts = [.success("项目已切换"), .failure(ASRError.isolatedFailure), .success("撤销校正")]
+            restored.startRecording()
+            try await waitFor("recording before project change") { restored.isRecording }
+            next.selectedID = b.id
+            precondition(restored.saveProjects(next))
+            restored.stopRecording()
+            try await waitFor("neither old nor new project sent") { !restored.busy }
+            precondition(restored.result?.correction?.corrected == "项目已切换")
+            restored.startRecording()
+            try await waitFor("recording before retry") { restored.isRecording }
+            restored.stopRecording()
+            try await waitFor("transcription failed") { restored.canRetryTranscription }
+            restored.preferences.contextCorrectionModes = []
+            restored.retryTranscription()
+            try await waitFor("retry without correction") { !restored.busy }
+            precondition(restored.result?.output == "撤销校正" && restored.result?.correction == nil)
+            precondition(restored.result?.message == nil)
+        }
+        restored.shutdown()
+
+        let file = app.directory.appendingPathComponent("voice-snippets.json")
+        let invalid = try JSONEncoder().encode([VoiceSnippet(name: "重复", text: "一"), VoiceSnippet(name: "重复", text: "二")])
+        try invalid.write(to: file)
+        let damaged = AppModel()
+        precondition(damaged.snippets.isEmpty && damaged.storageNotice != nil && damaged.saveSnippets([]))
+        let backup = file.deletingLastPathComponent().appendingPathComponent("Recovery")
+        let copies = try FileManager.default.contentsOfDirectory(at: backup, includingPropertiesForKeys: nil)
+        let retained = try Data(contentsOf: copies.first { $0.lastPathComponent.hasSuffix("-voice-snippets.json") }!)
+        precondition(retained == invalid)
+        damaged.shutdown()
+        let failed = try Scenario(root: root)
+        for name in ["voice-snippets.json", "vocabulary-projects.json"] {
+            try FileManager.default.createDirectory(at: failed.app.directory.appendingPathComponent(name), withIntermediateDirectories: false)
+        }
+        precondition(!failed.app.saveSnippets([VoiceSnippet(name: "周报", text: "未保存")]))
+        precondition(!failed.app.saveProjects(library))
+        precondition(failed.app.snippets.isEmpty && failed.app.vocabularyProjects.projects.isEmpty && failed.app.librarySaveFailed)
+        failed.app.shutdown()
+        print("V2.2 project selection passed: isolated recording snapshot, disabled vocabulary, restart, fallback and recovery.")
     }
 
     private static func checkSpeechOptimizations(root: URL) async throws {

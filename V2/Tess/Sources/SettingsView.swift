@@ -49,6 +49,7 @@ struct SettingsView: View {
                         case .general: general
                         case .speech: speech
                         case .vocabulary: SpeechVocabularyView(app: app)
+                        case .snippets: VoiceSnippetsView(app: app)
                         case .text: textConfigurations
                         case .privacy: privacy
                         case .about: about
@@ -139,7 +140,7 @@ struct SettingsView: View {
             HStack(spacing: 9) {
                 TessAvatar(size: 35)
                 TessWordmark(size: 30)
-                Text("V2").font(.system(size: 10, weight: .bold, design: .rounded))
+                Text("V2.2").font(.system(size: 10, weight: .bold, design: .rounded))
                     .padding(.horizontal, 6).padding(.vertical, 3)
                     .foregroundStyle(SettingsTheme.accent).background(SettingsTheme.accent.opacity(0.1), in: Capsule())
             }.padding(.horizontal, 10).padding(.top, 13).padding(.bottom, 15)
@@ -161,6 +162,7 @@ struct SettingsView: View {
             nav(.general)
             nav(.speech)
             nav(.vocabulary)
+            nav(.snippets)
             nav(.text)
             sidebarTitle(app.tr("应用", "APP"))
             nav(.privacy)
@@ -664,6 +666,8 @@ struct SettingsView: View {
                 if !diagnosticFeedback.isEmpty { notice(diagnosticFeedback) }
             }
             SettingsCard(title: app.tr("数据与清理", "DATA & CLEANUP")) {
+                notice(app.tr("常用片段和项目词库保存在本机，清除暂存内容后仍会保留。可在对应设置页删除。插入片段时跳过文字服务与纠正学习。开启上下文校正后，普通听写会附上当前词库的相关词条与场景。",
+                              "Snippets and vocabulary projects stay on this Mac until you delete them in Settings. Snippet expansion skips text services and correction learning. With context correction on, normal dictation includes relevant terms and the scene from the active vocabulary."))
                 notice(app.tr("API 密钥仅保存在 Keychain。基础模型随应用提供，额外模型保存在 Tess 模型目录。最近结果、文字草稿、截图反馈和选区改稿在本机暂存 24 小时。",
                               "API credentials are stored only in Keychain. The basic model is included with Tess; downloaded models stay in its model directory. Recent results, text drafts, screenshot feedback and selection rewrites expire after 24 hours on this Mac."))
                 notice(app.tr("确认后的纠正记忆独立保存在本机，可在“词库与学习 → 已学习内容”停用、删除或清空；清除暂存结果不会清空记忆。个人记忆不自动加入远端文字校正材料，不保存日常录音。",
@@ -833,13 +837,14 @@ private struct QuickActionStyle: ButtonStyle {
 }
 
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case overview, general, speech, vocabulary, text, privacy, about
+    case overview, general, speech, vocabulary, snippets, text, privacy, about
     var id: String { rawValue }
     var zh: String { switch self {
     case .overview: "概览"
     case .general: "通用与快捷键"
     case .speech: "语音识别"
     case .vocabulary: "词库与学习"
+    case .snippets: "常用片段"
     case .text: "文字模型"
     case .privacy: "权限与数据"
     case .about: "关于 Tess"
@@ -849,6 +854,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case .general: "General & shortcuts"
     case .speech: "Speech recognition"
     case .vocabulary: "Vocabulary"
+    case .snippets: "Snippets"
     case .text: "Text models"
     case .privacy: "Permissions & data"
     case .about: "About Tess"
@@ -858,6 +864,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case .general: "keyboard"
     case .speech: "waveform"
     case .vocabulary: "character.book.closed"
+    case .snippets: "text.badge.plus"
     case .text: "text.alignleft"
     case .privacy: "lock.shield"
     case .about: "info.circle"
@@ -1021,7 +1028,8 @@ private enum TessCommand: Hashable {
             case .overview: "试说 主页 home practice"
             case .general: "键盘 热键 录音方式 预览 轻点 按住 界面语言 fn keyboard hotkey language preview"
             case .speech: "本地 模型 语音 麦克风 设备 识别语言 下载 离线 qwen whisper microphone audio input model download"
-            case .vocabulary: "常用词 术语 纠正 记忆 上下文 校正 场景 learn words memory correction"
+            case .vocabulary: "常用词 术语 项目 批量 导入 纠正 记忆 上下文 校正 场景 learn words memory correction project import"
+            case .snippets: "固定回复 常用语 语音口令 插入我的 模板 短语 insert my template phrase reply"
             case .text: "文字服务 配置 密钥 测试 api key provider test"
             case .privacy: "隐私 授权 辅助功能 屏幕录制 清除 清空 诊断 粘贴 accessibility diagnostics privacy clear"
             case .about: "版本 更新 update version"

@@ -20,10 +20,12 @@ final class LocalStore {
         hasRecoveryFiles = ((try? FileManager.default.contentsOfDirectory(atPath: recovery.path)) ?? []).contains { $0.hasSuffix(".json") }
     }
 
-    func read<T: Decodable>(_ type: T.Type, name: String) -> Read<T> {
+    func read<T: Decodable>(_ type: T.Type, name: String, validating valid: (T) -> Bool = { _ in true }) -> Read<T> {
         do {
             let data = try Data(contentsOf: directory.appendingPathComponent(name))
-            return .value(try JSONDecoder().decode(type, from: data))
+            let value = try JSONDecoder().decode(type, from: data)
+            guard valid(value) else { throw CocoaError(.fileReadCorruptFile) }
+            return .value(value)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             return .missing
         } catch {

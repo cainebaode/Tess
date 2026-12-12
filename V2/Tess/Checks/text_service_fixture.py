@@ -18,6 +18,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             material = json.loads(request['messages'][-1]['content'])
             assert material == dict(original='请在 12 月 18 日付款 3,800 元。\n完成后请回信。', instruction='压成三句，保留日期和金额')
             content = '12 月 18 日付款 3,800 元。\n请回信。'
+        elif request['model'] == 'project-check':
+            material = json.loads(request['messages'][-1]['content'])
+            if material['original'] == '项目已切换':
+                assert material == dict(original='项目已切换', scene='', words=[])
+            else:
+                assert material['original'] == '项目 PRD' and material['scene'] == '场景 A'
+                assert [word['spelling'] for word in material['words']] == ['PRD']
+            content = json.dumps(dict(corrected=material['original'], edits=[], suggestions=[],
+                                      output=material['original']), ensure_ascii=False)
         elif request['model'] == 'invalid':
             content = 'invalid JSON'
         else:

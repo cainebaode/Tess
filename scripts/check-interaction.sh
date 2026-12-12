@@ -2,11 +2,16 @@
 set -euo pipefail
 task_root="${0:A:h:h}"
 cd "$task_root"
-mkdir -p .build/verification/checks .build/cache/CheckModuleCache
+task_project="${TESS_PROJECT_DIR:-Tess}"
+task_sources="$task_project/Sources"
+task_checks="$task_project/Checks"
+task_output="${task_project:h}/.build/verification/checks"
+mkdir -p "$task_output" .build/cache/CheckModuleCache
 # Keep value types/gesture logic current, without linking native permission or device services.
-python3 - <<'PY'
+python3 - "$task_sources" "$task_output/InteractionTypes.swift" <<'PY'
 from pathlib import Path
-source = Path("Tess/Sources")
+import sys
+source = Path(sys.argv[1])
 def section(file, start, end):
     text = (source / file).read_text()
     return text[text.index(start):text.index(end)]
@@ -20,15 +25,22 @@ types = [
     section("SettingsView.swift", "enum SettingsSection:", "\nprivate struct ShortcutRecorder:"),
 ]
 types[4] = "struct RecordKeyGesture {" + types[4]
-Path(".build/verification/checks/InteractionTypes.swift").write_text("\n".join(types))
+if (source / "SelectionRewrite.swift").is_file():
+    types.extend([
+        section("PanelDictation.swift", "import Observation", "\nextension PanelDictation {"),
+        section("SelectionRewrite.swift", "private struct RewriteDraft:", "\n@MainActor final class SelectionRewriteWindow:"),
+        (source / "SelectionRewriteDiff.swift").read_text(),
+    ])
+Path(sys.argv[2]).write_text("\n".join(types))
 PY
 xcrun swiftc -D TESS_INTERNAL_CHECKS -swift-version 6 -strict-concurrency=complete -parse-as-library -target arm64-apple-macos26.0 \
   -module-cache-path .build/cache/CheckModuleCache \
-  .build/verification/checks/InteractionTypes.swift Tess/Sources/Localization.swift Tess/Sources/SpeechLearning.swift Tess/Sources/SpeechInputObservation.swift \
-  Tess/Sources/AppModel.swift Tess/Sources/LocalStore.swift Tess/Sources/APIConfiguration.swift Tess/Sources/TextService.swift Tess/Sources/SpeechVocabulary.swift \
-  Tess/Checks/InteractionCheck.swift Tess/Checks/SpeechLearningCheck.swift -o .build/verification/checks/interaction-check
+  "$task_output/InteractionTypes.swift" "$task_sources/Localization.swift" "$task_sources/SpeechLearning.swift" \
+  "$task_sources/SpeechInputObservation.swift" "$task_sources/AppModel.swift" "$task_sources/LocalStore.swift" \
+  "$task_sources/APIConfiguration.swift" "$task_sources/TextService.swift" "$task_sources/SpeechVocabulary.swift" \
+  "$task_checks/InteractionCheck.swift" "$task_checks/SpeechLearningCheck.swift" -o "$task_output/interaction-check"
 task_endpoint=$(mktemp -t tess-interaction-endpoint)
-python3 Tess/Checks/text_service_fixture.py "$task_endpoint" &
+python3 "$task_checks/text_service_fixture.py" "$task_endpoint" &
 task_server=$!
 trap 'kill "$task_server" 2>/dev/null || true; rm -f "$task_endpoint"' EXIT
 for task_attempt in {1..50}; do
@@ -36,4 +48,4 @@ for task_attempt in {1..50}; do
   sleep 0.1
 done
 [[ -s "$task_endpoint" ]]
-TESS_TEST_TEXT_URL="$(cat "$task_endpoint")" .build/verification/checks/interaction-check
+TESS_TEST_TEXT_URL="$(cat "$task_endpoint")" "$task_output/interaction-check"

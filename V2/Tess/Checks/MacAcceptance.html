@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Tess 2.1 · 五分钟验收</title>
+<title>Tess 2.2 · 常用输入验收</title>
 <style>
 :root{color-scheme:light dark;font:16px/1.55 system-ui,sans-serif;color:#203b31;background:#f4f6f2}
 body{max-width:750px;margin:38px auto;padding:0 20px 42px}h1{font-size:28px;margin:0 0 20px}h2{font-size:18px;margin:24px 0 8px}
@@ -10,7 +10,25 @@ ol{padding-left:1.55rem}li{margin:.55rem 0}kbd{font:600 .9em system-ui}small{dis
 @media(prefers-color-scheme:dark){:root{color:#e8eee9;background:#18221e}}
 </style>
 <main>
-<h1>Tess 2.1 · 五分钟验收</h1>
+<h1>Tess 2.2 · 常用输入验收</h1>
+<h2>常用片段</h2>
+<ol>
+<li>在「常用片段」中保存「验收模板」示例。用「试说」说“插入我的验收模板”，检查四行文字。再说“先别插入我的验收模板”，确认未匹配。</li>
+<li>点下方输入框，用 Fn 单独说“插入我的验收模板”。默认先预览，输入框应保持原样。点「对照」查看口令与正文。编辑一行，点「保存为…」另存一份。</li>
+<li>关闭示例的「插入前先预览」后再试一次。全局预览关闭时，确认输入或复制的空格与换行准确。停用语音后重复口令，检查听写保留原话，菜单栏仍能手动复制。</li>
+</ol>
+<textarea aria-label="常用片段测试" placeholder="在此测试 Fn 听写、复制与插入" spellcheck="false"></textarea>
+<h2>项目词库</h2>
+<ol>
+<li>新建空词库，批量导入下方四行。应显示两条可导入、一条写法重复、一条误写冲突。确认导入并开启词库。</li>
+<li>用 Qwen 说“请核对 PRD 和 token 的用量”，再说“他偷看了我的笔记”。从菜单栏切回默认词库，重复两句，比较术语和普通话有无误识别，核对原词条仍在。</li>
+</ol>
+<textarea aria-label="可复制的词库样本" readonly spellcheck="false">PRD&#9;产品需求文档&#9;P R D
+token&#9;模型计费单位
+prd
+P R D</textarea>
+<small>样本均为虚构内容。测试结束可删除新增片段和项目。语音识别可能忽略疑问语气，重要片段建议保留预览。</small>
+<details><summary>V2.1 回归 · 截图与改稿</summary>
 <article lang="en"><strong>E401 · Session token expired</strong><p>Reauthenticate before retrying. Keep client version v2.7.4.</p>
 <canvas width="1180" height="226" aria-label="蓝线从周三到周四之间超过灰线"></canvas></article>
 <h2>可编辑文稿</h2>
@@ -24,6 +42,7 @@ ol{padding-left:1.55rem}li{margin:.55rem 0}kbd{font:600 .9em system-ui}small{dis
 <li><b>1 分钟 · 录音状态</b>　按住 Fn，看精灵歪头倾听。轻声说一句，再正常讲话，观察精灵和波纹的起伏。停一秒，看精灵悬停。松开 Fn，看它抬眼思考。再录一次，按 Esc 取消后立即重录，检查动作和波纹是否重新开始。</li>
 </ol>
 <small>截图和改稿使用本人设置的快捷键。看图需在对应服务配置中启用「此模型支持图片输入」。页面数据均为虚构样例。</small>
+</details>
 </main>
 <script>
 const ctx=document.querySelector('canvas').getContext('2d');

@@ -214,6 +214,39 @@ enum TessApplication {
     item(model.tr("最近结果", "Latest result"), #selector(latestResult), "clock.arrow.circlepath", key: .result, enabled: !model.busy)
     item(model.manualText.isEmpty ? model.tr("粘贴文字整理", "Edit pasted text") : model.tr("继续文字草稿", "Resume draft"),
          #selector(manualText), "doc.on.clipboard", enabled: !model.busy)
+    if model.preferences.completedOnboarding {
+      let snippets = item(model.tr("常用片段", "Snippets"), #selector(openSnippets), "text.badge.plus", enabled: !model.busy)
+      if !model.snippets.isEmpty {
+        let list = NSMenu()
+        list.addItem(.sectionHeader(title: model.tr("点击复制", "Click to copy")))
+        for snippet in model.snippets {
+          let row = list.addItem(withTitle: snippet.name, action: #selector(copySnippet(_:)), keyEquivalent: "")
+          row.representedObject = snippet.id
+          row.target = self
+        }
+        list.addItem(.separator())
+        list.addItem(withTitle: model.tr("管理片段…", "Manage snippets…"), action: #selector(openSnippets), keyEquivalent: "").target = self
+        snippets.submenu = list
+      }
+      let projects = model.vocabularyProjects
+      if !projects.projects.isEmpty {
+        let title = projects.selected?.name ?? model.tr("默认词库", "Default vocabulary")
+        let entry = item(model.tr("词库 · ", "Vocabulary · ") + String(title.prefix(20)), #selector(openVocabulary), "character.book.closed")
+        let list = NSMenu()
+        func addProject(_ name: String, id: UUID?, enabled: Bool) {
+          let label = enabled ? name : name + model.tr("（已停用）", " (off)")
+          let row = list.addItem(withTitle: label, action: #selector(switchVocabulary(_:)), keyEquivalent: "")
+          row.target = self
+          row.representedObject = id
+          row.state = id == projects.selectedID ? .on : .off
+        }
+        addProject(model.tr("默认词库", "Default vocabulary"), id: nil, enabled: model.preferences.speechVocabulary?.enabled == true)
+        for project in projects.projects { addProject(project.name, id: project.id, enabled: project.vocabulary.enabled) }
+        list.addItem(.separator())
+        list.addItem(withTitle: model.tr("管理词库…", "Manage vocabulary…"), action: #selector(openVocabulary), keyEquivalent: "").target = self
+        entry.submenu = list
+      }
+    }
     menu.addItem(.separator())
     if !model.preferences.completedOnboarding { item(model.tr("继续设置 Tess…", "Continue setup…"), #selector(openResult), "checklist") }
     item(model.tr("设置…", "Settings…"), #selector(openSettings), "gearshape")
@@ -223,6 +256,17 @@ enum TessApplication {
     statusItem.menu = nil
   }
   @objc private func cancelSession() { model.cancel() }
+  @objc private func openSnippets() { model.showSettings(.snippets) }
+  @objc private func openVocabulary() { model.showSettings(.vocabulary) }
+  @objc private func copySnippet(_ sender: NSMenuItem) {
+    guard !model.busy, let id = sender.representedObject as? UUID, let snippet = model.snippets.first(where: { $0.id == id }),
+          model.delivery.copyText(snippet.text) else { NSSound.beep(); return }
+  }
+  @objc private func switchVocabulary(_ sender: NSMenuItem) {
+    var next = model.vocabularyProjects
+    next.selectedID = sender.representedObject as? UUID
+    if !model.saveProjects(next) { openVocabulary() }
+  }
   @objc private func latestResult() { model.showResult() }
   @objc private func recordWithPrompt(_ sender: NSMenuItem) { model.startRecording(mode: sender.tag == 0 ? .custom1 : .custom2) }
   @objc private func toggleRecording() { model.isRecording ? model.stopRecording() : model.startRecording() }

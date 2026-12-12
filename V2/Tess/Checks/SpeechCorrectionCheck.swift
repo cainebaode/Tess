@@ -16,7 +16,55 @@ import Foundation
     static func rejects(_ action: () throws -> Void) {
         do { try action(); preconditionFailure("Unsafe correction accepted") } catch {}
     }
+    static func checkProjectsAndImport() throws {
+        let project = VocabularyProject(name: "Tess", vocabulary: vocabulary)
+        var library = VocabularyProjects(projects: [project])
+        precondition(library.isValid && library.selected == nil)
+        library.selectedID = project.id
+        let decoded = try JSONDecoder().decode(VocabularyProjects.self, from: JSONEncoder().encode(library))
+        precondition(decoded.isValid && decoded == library && decoded.selected == project)
+        library.selectedID = UUID()
+        precondition(!library.isValid)
+        library.selectedID = nil
+        for name in ["", " ", "tESS", "默认词库", "Default Vocabulary", "one\ntwo", String(repeating: "字", count: 41)] {
+            let other = VocabularyProject(name: name, vocabulary: SpeechVocabulary())
+            precondition(!VocabularyProjects(projects: [project, other]).isValid)
+        }
+        var copy = project
+        copy.name = "Other"
+        precondition(!VocabularyProjects(projects: [project, copy]).isValid)
+        copy.id = UUID()
+        copy.vocabulary.enabled = false
+        let other = VocabularyProjects(projects: [project, copy], selectedID: copy.id)
+        precondition(other.isValid && other.selected?.vocabulary.asrContext == nil && project.vocabulary.asrContext != nil)
+
+        let source = [
+            "", " PRD ", "新词\t\tToken", " PLD ", "API\t接口\tA P I，阿皮", "api", "接口\t\tA P I",
+            "阿皮", "英文\t\tP R D", "名称\t\tabc,ABC", "\t无写法", "列\t太\t多\t了",
+            String(repeating: "a", count: 65), " Qwen ", "Tess\t\t苔丝, 苔斯"
+        ].joined(separator: "\r\n")
+        let preview = VocabularyImport(source, into: vocabulary)
+        precondition(preview.rows.first?.id == 2)
+        precondition(preview.rows.map(\.status) == [
+            .duplicate, .conflict, .conflict, .ready, .duplicate, .conflict, .conflict, .conflict, .conflict,
+            .invalid, .invalid, .invalid, .ready, .ready
+        ])
+        precondition(preview.additions.map(\.spelling) == ["API", "Qwen", "Tess"])
+        precondition(preview.additions.first?.meaning == "接口" && preview.additions.first?.aliases == ["A P I", "阿皮"])
+        precondition(preview.additions.last?.aliases == ["苔丝", "苔斯"] && vocabulary.words.count == 3)
+        var full = SpeechVocabulary(words: (1...49).map { SpeechWord(spelling: "word\($0)") })
+        let last = VocabularyImport("WORD1\nok\nextra", into: full)
+        precondition(last.rows.map(\.status) == [.duplicate, .ready, .full])
+        full.words += last.additions
+        precondition(full.isValid && full.words.count == SpeechVocabulary.wordLimit)
+        full.words.append(SpeechWord(spelling: "extra"))
+        precondition(!full.isValid)
+        copy.vocabulary = full
+        precondition(!VocabularyProjects(projects: [copy]).isValid)
+        print("Project vocabularies and import preview passed: selection, names, round trip, duplicates, conflicts, malformed rows and capacity.")
+    }
     static func main() async throws {
+        try checkProjectsAndImport()
         let term = TermEdit(source: "PLD", replacement: "PRD", occurrence: 0, basis: .vocabulary, evidence: "需求")
         let token = TermEdit(source: "偷看了", replacement: "token", occurrence: 0, basis: .vocabulary, evidence: "模型")
         _ = try validate("给移动端写一份 PLD，包含用户场景和需求", corrected: "给移动端写一份 PRD，包含用户场景和需求", edits: [term])

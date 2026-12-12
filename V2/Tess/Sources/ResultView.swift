@@ -7,6 +7,7 @@ struct ResultView: View {
   @State private var review: Review = .output
   @State private var decision: Decision?
   @State private var rememberingWord: SpeechWord?
+  @State private var newSnippet: VoiceSnippet?
   @State private var copyReceipt: UUID?
   @FocusState private var editingDraft: Bool
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -57,6 +58,7 @@ struct ResultView: View {
         if token == copyReceipt { copyReceipt = nil }
       }
       .sheet(item: $rememberingWord) { word in SpeechWordEditor(app: app, word: word) }
+      .sheet(item: $newSnippet) { snippet in VoiceSnippetEditor(app: app, snippet: snippet) }
       .confirmationDialog(decisionTitle, isPresented: Binding(get: { decision != nil }, set: { if !$0 { decision = nil } }),
                           titleVisibility: .visible, presenting: decision) { choice in
         Button(decisionLabel(choice), role: .destructive) {
@@ -259,12 +261,15 @@ struct ResultView: View {
         }
       }.frame(height: height)
       HStack(spacing: 10) {
-        if app.configurations.current?.testStatus == .passed {
+        if item.origin == "snippet" {
+          Label(app.tr("本机片段 · 原文保留口令", "Local snippet · Original shows the command"),
+                systemImage: "text.badge.plus").font(.callout).foregroundStyle(SettingsTheme.secondary)
+        } else if app.configurations.current?.testStatus == .passed {
           modePicker
         } else {
           textServiceHint
         }
-        if needsService, app.configurations.current?.testStatus == .passed {
+        if item.origin != "snippet", needsService, app.configurations.current?.testStatus == .passed {
           Button {
             if item.output != item.original { decision = .process }
             else { review = .output; app.reprocess() }
@@ -273,7 +278,14 @@ struct ResultView: View {
             .help(app.tr("用所选模式重新处理原文", "Apply the selected mode to the original"))
         }
         Spacer(minLength: 4)
-        rememberWord
+        Menu(app.tr("保存为…", "Save as…")) {
+          let text = review == .original ? item.original : item.output
+          Button(review == .original ? app.tr("原文存为常用片段…", "Save original as snippet…")
+                                    : app.tr("结果存为常用片段…", "Save result as snippet…")) {
+            newSnippet = VoiceSnippet(text: text)
+          }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          if item.origin != "snippet" { rememberWord }
+        }.fixedSize().disabled(app.busy)
         if !item.original.isEmpty, item.original != item.output || app.isTextProcessing {
           Button(app.tr("使用原文", "Use original")) {
             if app.isTextProcessing { review = .output; app.useOriginal() }
@@ -281,7 +293,7 @@ struct ResultView: View {
           }.buttonStyle(SettingsButtonStyle()).disabled(app.busy && !app.isTextProcessing)
         }
       }
-      if app.configurations.current?.testStatus == .passed { textServiceHint }
+      if item.origin != "snippet", app.configurations.current?.testStatus == .passed { textServiceHint }
       if let message = app.result?.message, !message.isEmpty, message != app.status {
         Text(message).font(.caption).foregroundStyle(SettingsTheme.warning).textSelection(.enabled)
       }
@@ -313,7 +325,7 @@ struct ResultView: View {
             .font(.caption).foregroundStyle(SettingsTheme.secondary)
         }
       }
-      SpeechLearningResult(app: app)
+      if item.origin != "snippet" { SpeechLearningResult(app: app) }
     }
   }
 
@@ -461,7 +473,9 @@ struct LocalStorageNotice: View {
           .font(.caption).foregroundStyle(SettingsTheme.warning)
           .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
         HStack {
-          Button(app.tr("重试保存", "Retry save")) { app.retryLocalSave() }
+          if !app.librarySaveFailed {
+            Button(app.tr("重试保存", "Retry save")) { app.retryLocalSave() }
+          }
           if app.storageRecoveryAvailable {
             Button(app.tr("查看恢复文件", "Show recovery files")) { app.revealStorageRecovery() }
           }
