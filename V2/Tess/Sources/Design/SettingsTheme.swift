@@ -25,8 +25,11 @@ enum SettingsTheme {
   static let onAccent = Color(nsColor: ink(0xFFFFFF, 0x123128))
   static let leaf = Color(red: 174 / 255, green: 217 / 255, blue: 120 / 255)
   static let warning = Color(nsColor: ink(0x96431C, 0xFFBA8C))
-  static let hudBackground = Color(red: 16 / 255, green: 47 / 255, blue: 37 / 255)
-  static let hudForeground = Color(red: 247 / 255, green: 248 / 255, blue: 237 / 255)
+  static let hudBackground = Color(nsColor: ink(0xF4F8ED, 0x102F25))
+  static let hudGreen = Color(nsColor: ink(0x376324, 0xAED978))
+  static let hudBlue = Color(nsColor: ink(0x07646B, 0x78DAE4))
+  static let hudAmber = Color(nsColor: ink(0x864417, 0xFFC27B))
+  static let hudForeground = Color(nsColor: ink(0x1C362A, 0xF7F8ED))
 }
 
 struct SettingsWindowBackdrop: View {

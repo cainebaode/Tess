@@ -17,6 +17,7 @@ struct SettingsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showCommands = false
     @State private var clearTemporary = false
+    @State private var clearTemporaryNotice: String?
     @State private var diagnosticFeedback = ""
     @State private var scrollOffsets: [SettingsSection: CGFloat] = [:]
     @State private var microphone = AVCaptureDevice.authorizationStatus(for: .audio)
@@ -102,11 +103,14 @@ struct SettingsView: View {
             Text(model.title + app.tr(" 将从本机移除。再次使用需要重新下载。", " will be removed from this Mac. You can download it again later."))
         }
         .alert(app.tr("清除暂存内容？", "Clear temporary content?"), isPresented: $clearTemporary) {
-            Button(app.tr("清除", "Clear"), role: .destructive) { app.clearTemporaryContent() }
+            Button(app.tr("清除", "Clear"), role: .destructive) {
+                app.clearTemporaryContent()
+                clearTemporaryNotice = app.status
+            }
             Button(app.tr("取消", "Cancel"), role: .cancel) {}
         } message: {
-            Text(app.tr("最近结果、未处理的文字和截图将被清除。常用词、学习记忆和设置会保留。",
-                        "This removes the latest result, unfinished text and screenshots. Vocabulary, learned words and settings are kept."))
+            Text(app.tr("将清除最近结果、文字草稿、暂存截图、反馈草稿及选区改稿（含原文和改后文本）。",
+                        "This clears recent results, text drafts, temporary screenshots, feedback drafts, and both the original and revised text of selection rewrites."))
         }
         .sheet(item: $editingConfiguration) { configuration in
             APIConfigEditor(app: app, configuration: configuration)
@@ -393,13 +397,21 @@ struct SettingsView: View {
                         Text(app.tr("按键切换", "Press to toggle")).tag(false)
                     }.labelsHidden().frame(width: 155).disabled(app.busy)
                 }
+                SettingsRow(title: app.tr("录音浮层配色", "Recording colors")) {
+                    Picker(app.tr("录音浮层配色", "Recording colors"), selection: Binding(
+                        get: { app.preferences.fixedBrandColor == true },
+                        set: { app.preferences.fixedBrandColor = $0; app.savePreferences() })) {
+                        Text(app.tr("跟随状态", "Follow status")).tag(false)
+                        Text(app.tr("固定品牌色", "Brand green")).tag(true)
+                    }.labelsHidden().frame(width: 155)
+                }
                 SettingsRow(title: app.tr("所有结果先预览", "Always preview results"),
                             description: app.tr("关闭后，语音直接输入原位置；目标变化或无法识别时自动复制。", "Otherwise, dictation goes into the original field, or is copied if the target changes or cannot be identified.")) {
                     Toggle(app.tr("所有结果先预览", "Always preview results"), isOn: preference(\.alwaysPreview)).labelsHidden().toggleStyle(.switch)
                 }
             }
             SettingsCard(title: app.tr("其他快捷键", "OTHER SHORTCUTS")) {
-                ForEach([ShortcutAction.screenshot, .result]) { action in
+                ForEach([ShortcutAction.screenshot, .rewriteSelection, .result]) { action in
                     SettingsRow(title: shortcutTitle(action)) { shortcutControls(action) }
                 }
                 if let error = shortcutError { notice(error, isError: true) }
@@ -555,8 +567,8 @@ struct SettingsView: View {
     private var textConfigurations: some View {
         VStack(alignment: .leading, spacing: 18) {
             SettingsCard(title: app.tr("文字服务", "TEXT SERVICE")) {
-                notice(app.tr("仅将待整理文字交给所选服务。截图和原始音频不会发往文字模型。API 与聊天会员分开计费。",
-                              "Only the editing text is sent to the selected service. Screenshots and original audio are never sent to the text model. API billing is separate from chat subscriptions."))
+                notice(app.tr("口述在本机转写。翻译和文字问答发送本次文字材料；看图提问会先显示选区图与接收服务，确认后发送。API 单独计费。",
+                              "Dictation is transcribed on this Mac. Translation and text questions send the selected text. Image questions show the crop and recipient for confirmation. API usage is billed separately."))
                 if app.configurations.configurations.isEmpty {
                     SettingsRow(title: app.tr("尚未配置", "No configuration"),
                                 description: app.tr("仍可使用原文听写和截图。", "Dictation with the original transcript and screenshots remain available.")) { EmptyView() }
@@ -652,14 +664,15 @@ struct SettingsView: View {
                 if !diagnosticFeedback.isEmpty { notice(diagnosticFeedback) }
             }
             SettingsCard(title: app.tr("数据与清理", "DATA & CLEANUP")) {
-                notice(app.tr("API 密钥仅保存在 Keychain。基础模型随应用提供，额外模型保存在 Tess 模型目录。最近结果与截图草稿最多保留 24 小时；清除暂存内容不会删除模型或 API 配置。",
-                              "API credentials are stored only in Keychain. The basic model is included with Tess; downloaded models stay in its model directory. Recent results and screenshot drafts expire after 24 hours. Clearing temporary content keeps models and API configurations."))
+                notice(app.tr("API 密钥仅保存在 Keychain。基础模型随应用提供，额外模型保存在 Tess 模型目录。最近结果、文字草稿、截图反馈和选区改稿在本机暂存 24 小时。",
+                              "API credentials are stored only in Keychain. The basic model is included with Tess; downloaded models stay in its model directory. Recent results, text drafts, screenshot feedback and selection rewrites expire after 24 hours on this Mac."))
                 notice(app.tr("确认后的纠正记忆独立保存在本机，可在“词库与学习 → 已学习内容”停用、删除或清空；清除暂存结果不会清空记忆。个人记忆不自动加入远端文字校正材料，不保存日常录音。",
                               "Confirmed correction memories stay separately on this Mac. Disable, delete or clear them in Vocabulary → Learned words. Clearing temporary results keeps memories. Personal memories are not automatically added to remote correction material; daily audio is not saved."))
                 notice(app.tr("自动粘贴会短暂使用剪贴板并尽力恢复可恢复内容；仅当剪贴板没有被其他操作更改时恢复。显式复制会保留 Tess 内容。剪贴板管理器及通用剪贴板可能接触这些内容。",
                               "Pasting briefly uses the clipboard and restores recoverable content only if it has not changed. Explicit Copy keeps Tess content on the clipboard. Clipboard managers and Universal Clipboard may see it."))
                 notice(app.tr("Tess 不建立账号、云中转或远程使用统计。第三方服务及目标应用的数据保留由对方决定。",
                               "Tess has no account, cloud relay or remote usage analytics. Third-party services and destination apps control their own data retention."))
+                if let clearTemporaryNotice { notice(clearTemporaryNotice) }
                 Button(app.tr("清除暂存内容…", "Clear temporary content…")) { clearTemporary = true }
                     .disabled(app.busy)
                     .buttonStyle(SettingsButtonStyle()).padding(.vertical, 12)
@@ -725,6 +738,7 @@ struct SettingsView: View {
         case .recordLight: app.tr("语音输入 · 轻量整理", "Voice input · Light cleanup")
         case .recordList: app.tr("语音输入 · 列表整理", "Voice input · List")
         case .recordPolish: app.tr("语音输入 · 自然润色", "Voice input · Polish")
+        case .rewriteSelection: app.tr("语音修改选区", "Rewrite selection")
         case .screenshot: app.tr("选区截图", "Capture area")
         case .result: app.tr("最近结果", "Recent result")
         }

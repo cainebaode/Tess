@@ -714,3 +714,288 @@ final class DeliveryService {
 
     isolated deinit { stop() }
 }
+
+// A selection rewrite binds both read and write to one external document. It
+// never uses a window-only dictation target or reads the entire text field.
+extension DeliveryService {
+    enum RewriteMethod { case selectedText, markerRange }
+
+    struct RewriteSelection {
+        let pid: pid_t
+        let applicationID: String?
+        let appName: String
+        let window: AXUIElement
+        let element: AXUIElement
+        let range: NSRange
+        let original: String
+        let writable: Bool
+        var method: RewriteMethod = .selectedText
+    }
+
+    enum RewriteCapture {
+        case selection(RewriteSelection)
+        case manual(String)
+        case secure
+    }
+
+    func captureRewriteSelection() -> RewriteCapture {
+        guard hasAccessibilityPermission else { return .manual("请在系统设置允许辅助功能，或在下方主动粘贴原文。") }
+        guard !IsSecureEventInputEnabled() else { return .secure }
+        guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+              !isTerminal(app) else { return .manual("请在文稿中选中文字，或在下方主动粘贴原文。") }
+        _ = prepareDesktopAccessibility(app)
+        let pid = app.processIdentifier
+        guard let window = focusedWindow(processID: pid), let field = focusedElementResult(processID: pid).element else {
+            return .manual("无法确认此应用的选区，可以主动粘贴原文。")
+        }
+        switch rewriteReadAccess(field) {
+        case .protected: return .secure
+        case .unsupported: return .manual("此控件无法安全读取选区，可以主动粘贴原文。")
+        case .readable: break
+        }
+        guard let range = selectedRange(field), range.length > 0 else { return .manual("没有可读取的选区，可以主动粘贴原文。") }
+        guard range.length <= 32000 else { return .manual("选区过长，请缩小范围后重新打开。") }
+        guard let text = rewriteAttribute(field, kAXSelectedTextAttribute) as? String,
+              text.utf16.count == range.length, !text.isEmpty,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              let sameWindow = focusedWindow(processID: pid), CFEqual(window, sameWindow),
+              let sameField = focusedElementResult(processID: pid).element, CFEqual(field, sameField),
+              let sameRange = selectedRange(field), sameRange.location == range.location, sameRange.length == range.length else {
+            return .manual("未能完整读取选区，可以主动粘贴原文。")
+        }
+        let method = rewriteMethod(field)
+        let canWrite = rewriteFieldPermitsInput(field, method: method) && rewriteFormatAllowsReplacement(field, range)
+        return .selection(.init(pid: pid, applicationID: app.bundleIdentifier, appName: app.localizedName ?? "Mac",
+                                window: window, element: field, range: NSRange(location: range.location, length: range.length),
+                                original: text, writable: canWrite, method: method))
+    }
+
+    private func rewriteAttribute(_ field: AXUIElement, _ name: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        return AXUIElementCopyAttributeValue(field, name as CFString, &value) == .success ? value : nil
+    }
+
+    private enum RewriteReadAccess { case readable, protected, unsupported }
+
+    private func rewriteReadAccess(_ field: AXUIElement) -> RewriteReadAccess {
+        guard !IsSecureEventInputEnabled() else { return .protected }
+        guard let role = rewriteAttribute(field, kAXRoleAttribute) as? String,
+              [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole, kAXStaticTextRole, "AXWebArea"].contains(role) else { return .unsupported }
+        var subrole: CFTypeRef?
+        let result = AXUIElementCopyAttributeValue(field, kAXSubroleAttribute as CFString, &subrole)
+        guard result == .success || result == .attributeUnsupported || result == .noValue else { return .unsupported }
+        let description = (rewriteAttribute(field, kAXRoleDescriptionAttribute) as? String ?? "").lowercased()
+        let inputType = (rewriteAttribute(field, "AXDOMInputType") as? String)?.lowercased()
+        if subrole as? String == kAXSecureTextFieldSubrole || inputType == "password" ||
+            ["password", "secure text", "密码", "密碼", "terminal", "终端"].contains(where: description.contains) { return .protected }
+        return .readable
+    }
+
+    private func rewriteRangeAttribute(_ field: AXUIElement, _ attribute: String, _ range: CFRange) -> CFTypeRef? {
+        var range = range
+        guard let parameter = AXValueCreate(.cfRange, &range) else { return nil }
+        var value: CFTypeRef?
+        return AXUIElementCopyParameterizedAttributeValue(field, attribute as CFString, parameter, &value) == .success ? value : nil
+    }
+
+    private func rewriteFormatAllowsReplacement(_ field: AXUIElement, _ range: CFRange) -> Bool {
+        // An ordinary uniform text run can inherit its formatting on replacement.
+        // Links, attachments and differently styled runs cannot be reconstructed.
+        guard let rich = rewriteRangeAttribute(field, kAXAttributedStringForRangeParameterizedAttribute, range) as? NSAttributedString,
+              rich.length == range.length else { return false }
+        return Self.hasUniformRewriteStyle(rich)
+    }
+
+    static func hasUniformRewriteStyle(_ text: NSAttributedString) -> Bool {
+        guard text.length > 0 else { return false }
+        var first: NSDictionary?
+        var safe = true
+        text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attributes, _, stop in
+            let style = attributes.filter { !$0.key.rawValue.lowercased().contains("spell") }
+            let opaque = style.keys.contains {
+                let name = $0.rawValue.lowercased()
+                return name.contains("link") || name.contains("attachment") || name.contains("listitem") || name.contains("heading")
+            }
+            let dict = style as NSDictionary
+            if opaque || (first.map { !$0.isEqual(dict) } ?? false) { safe = false; stop.pointee = true }
+            if first == nil { first = dict }
+        }
+        return safe
+    }
+
+    private func rewriteMethod(_ field: AXUIElement) -> RewriteMethod {
+        var names: CFArray?
+        guard AXUIElementCopyParameterizedAttributeNames(field, &names) == .success,
+              let capabilities = names as? [String], capabilities.contains("AXTextOperation"),
+              capabilities.contains("AXStringForTextMarkerRange") else { return .selectedText }
+        return .markerRange
+    }
+
+    private func rewriteFieldPermitsInput(_ field: AXUIElement, method: RewriteMethod) -> Bool {
+        func settable(_ attribute: String) -> Bool {
+            var flag = DarwinBoolean(false)
+            return AXUIElementIsAttributeSettable(field, attribute as CFString, &flag) == .success && flag.boolValue
+        }
+        guard let role = rewriteAttribute(field, kAXRoleAttribute) as? String,
+              [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role) else { return false }
+        var enabled: CFTypeRef?
+        let result = AXUIElementCopyAttributeValue(field, kAXEnabledAttribute as CFString, &enabled)
+        return Self.allowsEditing(enabled: enabled as? Bool, error: result) && (rewriteAttribute(field, "AXReadOnly") as? Bool) != true
+            && (rewriteAttribute(field, "AXEditable") as? Bool) != false
+            && settable(kAXSelectedTextRangeAttribute)
+            && (method == .markerRange ? settable(kAXValueAttribute) : settable(kAXSelectedTextAttribute))
+    }
+
+    struct RewriteFocus {
+        let pid: pid_t
+        let applicationID: String?
+        let window: AXUIElement
+        let element: AXUIElement
+
+        func matches(_ target: RewriteSelection) -> Bool {
+            pid == target.pid && applicationID == target.applicationID &&
+                CFEqual(window, target.window) && CFEqual(element, target.element)
+        }
+    }
+
+    static func rewriteSelectionMatches(range: NSRange, text: String, expectedRange: NSRange, expectedText: String) -> Bool {
+        range == expectedRange && text.utf16.elementsEqual(expectedText.utf16)
+    }
+
+    struct RewriteUndo {
+        let target: RewriteSelection
+        let inserted: String
+        let range: NSRange
+        let selectionAfter: NSRange
+    }
+
+    enum RewriteOutcome { case replaced(RewriteUndo), unconfirmed, unavailable }
+    enum UndoOutcome { case restored, unconfirmed, unavailable }
+
+    /// All field operations bind to the captured AX object, even if focus moves
+    /// while the other process handles an AX call. There is no queued key event.
+    @MainActor struct RewriteFieldAccess {
+        let focus: () -> RewriteFocus?
+        let writable: () -> Bool
+        let selection: () -> NSRange?
+        let selectedText: () -> String?
+        let plain: (NSRange) -> Bool
+        let read: (NSRange) -> String?
+        let setSelection: (NSRange) -> Bool
+        let setText: (_ expectedRange: NSRange, _ expectedText: String, _ replacement: String) -> AXError
+
+        private func available(_ target: RewriteSelection) -> Bool {
+            target.writable && focus()?.matches(target) == true && writable()
+        }
+
+        private func matches(_ target: RewriteSelection, range: NSRange, text: String) -> Bool {
+            guard available(target), plain(range), let actual = read(range), actual.utf16.elementsEqual(text.utf16),
+                  let selected = selection(), let current = selectedText() else { return false }
+            return DeliveryService.rewriteSelectionMatches(range: selected, text: current, expectedRange: range, expectedText: text)
+                && focus()?.matches(target) == true
+        }
+
+        func replace(_ target: RewriteSelection, with replacement: String) async -> RewriteOutcome {
+            guard !replacement.isEmpty, matches(target, range: target.range, text: target.original) else { return .unavailable }
+            // An AX timeout can mean a late reply after the editor already
+            // changed its text. Never automatically retry an uncertain write.
+            guard !Task.isCancelled, setText(target.range, target.original, replacement) == .success else { return .unconfirmed }
+            let inserted = NSRange(location: target.range.location, length: replacement.utf16.count)
+            var verified: NSRange?
+            let complete = await waitForReadback(target) {
+                guard let after = selection(), let value = read(inserted), value.utf16.elementsEqual(replacement.utf16),
+                      after == inserted || (after.length == 0 && [inserted.location, NSMaxRange(inserted)].contains(after.location))
+                else { return false }
+                verified = after
+                return true
+            }
+            guard complete, let verified else { return .unconfirmed }
+            return .replaced(.init(target: target, inserted: replacement, range: inserted, selectionAfter: verified))
+        }
+
+        func undo(_ receipt: RewriteUndo) async -> UndoOutcome {
+            let target = receipt.target
+            guard available(target), selection() == receipt.selectionAfter, plain(receipt.range),
+                  let current = read(receipt.range), current.utf16.elementsEqual(receipt.inserted.utf16) else { return .unavailable }
+            // Select only verified inserted characters, then repeat the full
+            // identity/range/content check immediately before the inverse edit.
+            if receipt.selectionAfter != receipt.range {
+                guard setSelection(receipt.range) else { return .unavailable }
+            }
+            guard await waitForReadback(target, { matches(target, range: receipt.range, text: receipt.inserted) }) else { return .unavailable }
+            guard !Task.isCancelled, setText(receipt.range, receipt.inserted, target.original) == .success else { return .unconfirmed }
+            let restored = await waitForReadback(target) { read(target.range)?.utf16.elementsEqual(target.original.utf16) == true }
+            return restored ? .restored : .unconfirmed
+        }
+
+        // Remote renderers may update their accessibility snapshot after the
+        // edit completes. Poll reads only; leaving the original field stops it.
+        private func waitForReadback(_ target: RewriteSelection, _ verify: () -> Bool) async -> Bool {
+            let deadline = ContinuousClock.now + .milliseconds(550)
+            repeat {
+                guard !Task.isCancelled, available(target) else { return false }
+                if verify() { return focus()?.matches(target) == true }
+                guard ContinuousClock.now < deadline else { return false }
+                do { try await Task.sleep(for: .milliseconds(25)) } catch { return false }
+            } while true
+        }
+    }
+
+    private func rewriteAccess(_ target: RewriteSelection) -> RewriteFieldAccess {
+        let field = target.element
+        func currentFocus() -> RewriteFocus? {
+            guard let app = self.validApplication(target.pid), let window = self.focusedWindow(processID: target.pid),
+                  let focused = self.focusedElementResult(processID: target.pid).element else { return nil }
+            return .init(pid: app.processIdentifier, applicationID: app.bundleIdentifier, window: window, element: focused)
+        }
+        return RewriteFieldAccess(focus: currentFocus, writable: {
+            self.rewriteReadAccess(field) == .readable && self.rewriteFieldPermitsInput(field, method: target.method)
+        }, selection: {
+            self.selectedRange(field).map { NSRange(location: $0.location, length: $0.length) }
+        }, selectedText: {
+            self.rewriteAttribute(field, kAXSelectedTextAttribute) as? String
+        }, plain: {
+            self.rewriteFormatAllowsReplacement(field, CFRange(location: $0.location, length: $0.length))
+        }, read: {
+            self.rewriteRangeAttribute(field, kAXStringForRangeParameterizedAttribute, CFRange(location: $0.location, length: $0.length)) as? String
+        }, setSelection: {
+            var range = CFRange(location: $0.location, length: $0.length)
+            guard let value = AXValueCreate(.cfRange, &range) else { return false }
+            return AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, value) == .success
+        }, setText: { expectedRange, expected, replacement in
+            switch target.method {
+            case .selectedText:
+                return AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, replacement as CFString)
+            case .markerRange:
+                // Some web textareas report AXSelectedText settable even though
+                // its setter is a no-op. Edit only the checked text marker range.
+                guard let marker = self.rewriteAttribute(field, "AXSelectedTextMarkerRange"),
+                      CFGetTypeID(marker) == AXTextMarkerRangeGetTypeID() else { return .noValue }
+                var value: CFTypeRef?
+                guard AXUIElementCopyParameterizedAttributeValue(field, "AXStringForTextMarkerRange" as CFString, marker, &value) == .success,
+                      let markerText = value as? String, markerText.utf16.elementsEqual(expected.utf16),
+                      let range = self.selectedRange(field), range.location == expectedRange.location, range.length == expectedRange.length,
+                      currentFocus()?.matches(target) == true else { return .noValue }
+                let arguments: [String: Any] = ["AXTextOperationMarkerRanges": [marker],
+                                                "AXTextOperationType": "TextOperationReplacePreserveCase",
+                                                "AXTextOperationReplacementString": replacement,
+                                                "AXTextOperationSmartReplace": false]
+                var response: CFTypeRef?
+                let error = AXUIElementCopyParameterizedAttributeValue(field, "AXTextOperation" as CFString,
+                                                                        arguments as CFDictionary, &response)
+                guard error == .success else { return error }
+                guard let replies = response as? [String], replies.count == 1,
+                      replies[0].utf16.elementsEqual(replacement.utf16) else { return .failure }
+                return .success
+            }
+        })
+    }
+
+    func replaceRewriteSelection(_ target: RewriteSelection, with replacement: String) async -> RewriteOutcome {
+        await rewriteAccess(target).replace(target, with: replacement)
+    }
+
+    func undoRewriteSelection(_ receipt: RewriteUndo) async -> UndoOutcome {
+        await rewriteAccess(receipt.target).undo(receipt)
+    }
+}

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tess 2.1 · 五分钟验收</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.55 system-ui,sans-serif;color:#203b31;background:#f4f6f2}
+body{max-width:750px;margin:38px auto;padding:0 20px 42px}h1{font-size:28px;margin:0 0 20px}h2{font-size:18px;margin:24px 0 8px}
+article{background:#fff;color:#172e23;border:1px solid #c6cec6;border-radius:12px;padding:18px 22px}article strong{font-size:18px}article p{margin:5px 0 13px}
+canvas{display:block;width:100%;height:auto}textarea{box-sizing:border-box;width:100%;height:110px;padding:12px;font:inherit;border:1px solid #a4afa9;border-radius:8px}
+ol{padding-left:1.55rem}li{margin:.55rem 0}kbd{font:600 .9em system-ui}small{display:block;margin-top:.75rem}
+@media(prefers-color-scheme:dark){:root{color:#e8eee9;background:#18221e}}
+</style>
+<main>
+<h1>Tess 2.1 · 五分钟验收</h1>
+<article lang="en"><strong>E401 · Session token expired</strong><p>Reauthenticate before retrying. Keep client version v2.7.4.</p>
+<canvas width="1180" height="226" aria-label="蓝线从周三到周四之间超过灰线"></canvas></article>
+<h2>可编辑文稿</h2>
+<textarea aria-label="改稿测试文字" spellcheck="false">项目组已完成这一轮测试。请在 12 月 18 日之前确认交付时间。当前预算为 3,800 元。若未收到确认，请不要安排付款。</textarea>
+<h2>验收步骤</h2>
+<ol>
+<li><b>1 分钟 · 翻译与追问</b>　按截图快捷键框住上方样图。翻译后把原文的 v2.7.4 改为 v2.7.5，重译该段并复制双语对照。返回同一选区，选择「提问」，问“先做什么”，再追问“依据是哪句”。</li>
+<li><b>30 秒 · 看图确认</b>　已配置图片模型时，切到「画面」，问“蓝线何时超过灰线”。核对预览和服务，再决定发送或取消。图中交点在 Wed 与 Thu 之间。</li>
+<li><b>90 秒 · 反馈交付</b>　在同一张图点三处，为每处说一句或键入说明。移动一个编号，重录一条，删除后撤销。退出，再从菜单「恢复截图反馈草稿」打开，复制反馈图或导出给 Codex；核对图、文字和编号。</li>
+<li><b>1 分钟 · 修改与撤销</b>　选中上方文稿，按 <kbd>⌃⌥E</kbd>，说“压成三句，保留日期、金额和不要付款的条件”。停止后检查差异，替换并点「撤销替换」。另一轮生成后把原文的 3,800 改为 3,900 并重新选中，确认只可复制改稿。</li>
+<li><b>1 分钟 · 录音状态</b>　按住 Fn，看精灵歪头倾听。轻声说一句，再正常讲话，观察精灵和波纹的起伏。停一秒，看精灵悬停。松开 Fn，看它抬眼思考。再录一次，按 Esc 取消后立即重录，检查动作和波纹是否重新开始。</li>
+</ol>
+<small>截图和改稿使用本人设置的快捷键。看图需在对应服务配置中启用「此模型支持图片输入」。页面数据均为虚构样例。</small>
+</main>
+<script>
+const ctx=document.querySelector('canvas').getContext('2d');
+const x=[60,327,590,853,1120],baseline=181;
+ctx.font='20px system-ui';ctx.textAlign='center';
+for(const level of [0,40,80]){const y=baseline-level*1.65;ctx.strokeStyle='#e0e5de';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(42,y);ctx.lineTo(1142,y);ctx.stroke()}
+function series(values,color){ctx.strokeStyle=color;ctx.fillStyle=color;ctx.lineWidth=5;ctx.lineJoin='round';ctx.beginPath();values.forEach((v,i)=>{const y=baseline-v*1.65;if(i===0)ctx.moveTo(x[i],y);else ctx.lineTo(x[i],y)});ctx.stroke();values.forEach((v,i)=>{ctx.beginPath();ctx.arc(x[i],baseline-v*1.65,4.5,0,Math.PI*2);ctx.fill()})}
+series([68,64,64,61,59],'#7b8585');series([28,44,55,77,89],'#2468be');
+ctx.fillStyle='#384d46';['Mon','Tue','Wed','Thu','Fri'].forEach((v,i)=>ctx.fillText(v,x[i],214));
+</script>
+</html>

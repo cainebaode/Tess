@@ -182,7 +182,8 @@ struct TextPrompts: Codable, Equatable, Sendable {
     }
 }
 
-struct TextServiceFailure: Error, Codable, Sendable {
+struct TextServiceFailure: LocalizedError, Codable, Sendable {
+    var errorDescription: String? { message }
     var category: TextFailureCategory
     var message: String
 }
@@ -242,30 +243,8 @@ struct TextService: Sendable {
             }
             let request = try makeRequest(original, mode: mode, configuration: configuration, address: address, key: key,
                                           prompts: prompts, prompt: prompt, correction: correction)
-            let sessionConfiguration = URLSessionConfiguration.ephemeral
-            sessionConfiguration.timeoutIntervalForRequest = timeout
-            sessionConfiguration.timeoutIntervalForResource = timeout
-            sessionConfiguration.urlCache = nil
-            sessionConfiguration.httpCookieStorage = nil
-            sessionConfiguration.urlCredentialStorage = nil
-            sessionConfiguration.requestCachePolicy = .reloadIgnoringLocalCacheData
-            let session = URLSession(configuration: sessionConfiguration, delegate: NoRedirectDelegate(), delegateQueue: nil)
-            defer { session.invalidateAndCancel() }
-            let (data, response) = try await withThrowingTaskGroup(of: (Data, URLResponse).self) { group in
-                group.addTask { try await session.data(for: request) }
-                group.addTask {
-                    try await Task.sleep(for: .seconds(timeout))
-                    throw TextServiceFailure(category: .timeout, message: timeoutMessage)
-                }
-                defer { group.cancelAll() }
-                return try await group.next()!
-            }
-            try Task.checkCancellation()
-            guard let http = response as? HTTPURLResponse else { throw Self.invalidBody("服务没有返回有效 HTTP 响应。") }
-            guard (200...299).contains(http.statusCode) else { throw Self.classifyHTTP(http.statusCode, data: data) }
-            guard data.count <= 2_000_000 else { throw Self.invalidBody("返回内容过大，已保留原文。") }
-            let parsed = try Self.parse(data, protocolKind: configuration.protocolKind,
-                                        isSpark: Self.isSparkAPI(address, protocolKind: configuration.protocolKind), allowsFormatting: mode.isCustom)
+            let parsed = try await send(request, configuration: configuration, address: address, timeout: timeout,
+                                        timeoutMessage: timeoutMessage, allowsFormatting: mode.isCustom)
             result.elapsed = Date().timeIntervalSince(start)
             result.modelID = parsed.model ?? configuration.modelID
             result.usage = parsed.usage
@@ -313,9 +292,6 @@ struct TextService: Sendable {
     func makeRequest(_ text: String, mode: TextMode, configuration: APIConfiguration, address: APIAddress, key: String,
                      prompts: TextPrompts = TextPrompts(), prompt: TextPrompt? = nil,
                      correction: SpeechVocabulary? = nil) throws -> URLRequest {
-        var request = URLRequest(url: address.endpoint, timeoutInterval: correction == nil ? Self.requestTimeout : 8)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if mode.isCustom, prompt?.isValid != true {
             throw TextServiceFailure(category: .configuration, message: "请为这个自定义快捷键选择有效提示词。已保留原文。")
         }
@@ -325,16 +301,83 @@ struct TextService: Sendable {
         guard !rule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw TextServiceFailure(category: .configuration, message: "当前模式的提示词为空，请填写提示词或恢复默认。已保留原文。")
         }
+        return try contentRequest(instruction: rule, material: material, configuration: configuration, address: address,
+                                  key: key, timeout: correction == nil ? Self.requestTimeout : 8)
+    }
+
+    func complete(instruction: String, material: String, configuration: APIConfiguration, apiKey: String?,
+                  imagePNG: Data? = nil) async throws -> String {
+        try Task.checkCancellation()
+        guard !material.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, material.count <= 16_000 else {
+            throw TextServiceFailure(category: .configuration, message: "材料为空或过长，请缩小选区后重试。")
+        }
+        let address = try APIAddress(baseURL: configuration.baseURL, protocolKind: configuration.protocolKind)
+        let key = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !configuration.modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw APIConfigurationError.missingModel }
+        guard !key.contains("\n"), !key.contains("\r"),
+              !key.isEmpty || (configuration.allowsUnauthenticatedLocal && APIAddress.isLoopback(address.base.host() ?? "")) else {
+            throw APIConfigurationError.missingKey
+        }
+        let request = try contentRequest(instruction: instruction, material: material, configuration: configuration,
+                                         address: address, key: key, timeout: Self.requestTimeout, imagePNG: imagePNG)
+        return try await send(request, configuration: configuration, address: address, timeout: Self.requestTimeout,
+                              timeoutMessage: "请求超时，请重试。", allowsFormatting: true).text
+    }
+
+    private func send(_ request: URLRequest, configuration: APIConfiguration, address: APIAddress, timeout: TimeInterval,
+                      timeoutMessage: String, allowsFormatting: Bool) async throws -> Parsed {
+        let sessionConfiguration = URLSessionConfiguration.ephemeral
+        sessionConfiguration.timeoutIntervalForRequest = timeout
+        sessionConfiguration.timeoutIntervalForResource = timeout
+        sessionConfiguration.urlCache = nil
+        sessionConfiguration.httpCookieStorage = nil
+        sessionConfiguration.urlCredentialStorage = nil
+        sessionConfiguration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        let session = URLSession(configuration: sessionConfiguration, delegate: NoRedirectDelegate(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let (data, response) = try await withThrowingTaskGroup(of: (Data, URLResponse).self) { group in
+            group.addTask { try await session.data(for: request) }
+            group.addTask {
+                try await Task.sleep(for: .seconds(timeout))
+                throw TextServiceFailure(category: .timeout, message: timeoutMessage)
+            }
+            defer { group.cancelAll() }
+            return try await group.next()!
+        }
+        try Task.checkCancellation()
+        guard let http = response as? HTTPURLResponse else { throw Self.invalidBody("服务没有返回有效 HTTP 响应。") }
+        guard (200...299).contains(http.statusCode) else { throw Self.classifyHTTP(http.statusCode, data: data) }
+        guard data.count <= 2_000_000 else { throw Self.invalidBody("返回内容过大，已保留原文。") }
+        return try Self.parse(data, protocolKind: configuration.protocolKind,
+                              isSpark: Self.isSparkAPI(address, protocolKind: configuration.protocolKind), allowsFormatting: allowsFormatting)
+    }
+
+    func contentRequest(instruction rule: String, material: String, configuration: APIConfiguration, address: APIAddress,
+                        key: String, timeout: TimeInterval, imagePNG: Data? = nil) throws -> URLRequest {
+        var request = URLRequest(url: address.endpoint, timeoutInterval: timeout)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let content: Any
+        if let imagePNG {
+            guard configuration.supportsImageInput, !imagePNG.isEmpty else {
+                throw TextServiceFailure(category: .unsupported, message: "此配置尚未启用图片输入。")
+            }
+            let base64 = imagePNG.base64EncodedString()
+            let picture: [String: Any] = configuration.protocolKind == .anthropic
+                ? ["type": "image", "source": ["type": "base64", "media_type": "image/png", "data": base64]]
+                : ["type": "image_url", "image_url": ["url": "data:image/png;base64," + base64]]
+            content = [picture, ["type": "text", "text": material]]
+        } else { content = material }
         var body: [String: Any]
         if configuration.protocolKind == .anthropic {
             if !key.isEmpty { request.setValue(key, forHTTPHeaderField: "x-api-key") }
             request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
             if !configuration.workspaceID.isEmpty { request.setValue(configuration.workspaceID, forHTTPHeaderField: "anthropic-workspace-id") }
             body = ["model": configuration.modelID, "system": rule, "max_tokens": 8_192,
-                    "messages": [["role": "user", "content": material]], "stream": false]
+                    "messages": [["role": "user", "content": content]], "stream": false]
         } else {
             if !key.isEmpty { request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization") }
-            body = ["model": configuration.modelID, "messages": [["role": "system", "content": rule], ["role": "user", "content": material]], "stream": false]
+            body = ["model": configuration.modelID, "messages": [["role": "system", "content": rule], ["role": "user", "content": content]], "stream": false]
             if address.origin == "https://open.bigmodel.cn:443", address.base.path == "/api/paas/v4", configuration.modelID == "glm-4.7-flash" {
                 body["thinking"] = ["type": "disabled"]
             }

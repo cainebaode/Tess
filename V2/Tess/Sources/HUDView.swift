@@ -32,6 +32,7 @@ struct HUDSnapshot: Equatable, Sendable {
   var hasHeardSpeech = false
   var canUseOriginal = false
   var livePreviewUnavailable = false
+  var fixedBrandColor = false
 }
 
 /// One presentation for live sessions and the explicitly isolated native preview.
@@ -59,10 +60,11 @@ struct HUDView: View {
   private var foreground: Color { SettingsTheme.hudForeground }
   private var detail: Color { foreground.opacity(contrast == .increased ? 0.95 : 0.78) }
   private var tint: Color {
-    switch snapshot.phase {
-    case .failed: Color(red: 1, green: 0.76, blue: 0.48)
-    case .cancelled: detail
-    default: SettingsTheme.leaf
+    if snapshot.fixedBrandColor { return SettingsTheme.hudGreen }
+    return switch snapshot.phase {
+    case .failed, .cancelled: SettingsTheme.hudAmber
+    case .transcribing, .processing, .delivering: SettingsTheme.hudBlue
+    default: SettingsTheme.hudGreen
     }
   }
 
@@ -141,11 +143,13 @@ struct HUDView: View {
           shape.fill(LinearGradient(colors: [tint.opacity(0.085), .clear],
                                     startPoint: .topLeading, endPoint: .bottomTrailing))
         }
-        .overlay { shape.strokeBorder(foreground.opacity(contrast == .increased ? 0.6 : 0.16), lineWidth: 1) }
+        .overlay {
+          let amplitude = snapshot.phase == .recording ? Double(snapshot.levels.last ?? 0) : 0
+          shape.strokeBorder(tint.opacity(contrast == .increased ? 0.75 : 0.30 + amplitude * 0.45),
+                             lineWidth: contrast == .increased ? 2 : 1)
+        }
         .shadow(color: .black.opacity(0.26), radius: 12, y: 5)
     }
-    .preferredColorScheme(.dark)
-    .environment(\.colorScheme, .dark)
     .foregroundStyle(foreground)
     .accessibilityElement(children: .contain)
     .onChange(of: snapshot.sessionID) { _, new in
@@ -156,8 +160,10 @@ struct HUDView: View {
   private var header: some View {
     VStack(alignment: .leading, spacing: 7) {
       HStack(spacing: 10) {
-        TessStateIcon(size: 36, motion: TessIconMotion(phase: snapshot.phase),
-                      isActive: isVisible, previewReduceMotion: reduceMotion)
+        LiveRecordingSpirit(phase: snapshot.phase, elapsed: snapshot.elapsed,
+                            level: Double(snapshot.levels.last ?? 0), quiet: snapshot.isSilent,
+                            reducedMotion: reduceMotion, isVisible: isVisible, session: snapshot.sessionID)
+          .frame(width: 44, height: 44)
         VStack(alignment: .leading, spacing: 4) {
           Text(snapshot.title)
             .font(.system(size: 15, weight: .semibold))
@@ -184,10 +190,15 @@ struct HUDView: View {
       .frame(minHeight: showsTranscript ? (hasStage || snapshot.phase == .recording ? 68 : 103) : 44)
       if snapshot.phase == .recording || hasStage {
         Group {
-          if snapshot.phase == .recording { amplitudeHistory } else { processingStage }
+          if snapshot.phase == .recording {
+            amplitudeHistory
+              .id(snapshot.sessionID)
+              .transition(reduceMotion ? .identity : .modifier(active: WaveClosure(scale: 0.08),
+                                                               identity: WaveClosure(scale: 1)).combined(with: .opacity))
+          } else { processingStage.transition(reduceMotion ? .identity : .opacity) }
         }
         .frame(height: 28)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: snapshot.phase)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: snapshot.phase)
       }
     }
   }
@@ -217,7 +228,7 @@ struct HUDView: View {
     return HStack(spacing: 12) {
       if reduceMotion {
         // A stationary segmented level indicator avoids the moving history trace.
-        let level = Int((values.last ?? 0) * 12)
+        let level = Int(((values.last ?? 0) * 12).rounded(.up))
         HStack(spacing: 3) {
           ForEach(0..<12, id: \.self) { i in
             Capsule().fill(i < level ? tint : foreground.opacity(0.18)).frame(height: 5)
@@ -232,7 +243,7 @@ struct HUDView: View {
               .frame(maxWidth: .infinity)
           }
         }
-        .animation(.linear(duration: 0.08), value: values)
+        .animation(.linear(duration: 0.032), value: values)
       }
       if snapshot.isSilent {
         Text(tr("等待声音", "Waiting for speech")).font(.system(size: 11, weight: .medium))
@@ -302,6 +313,11 @@ struct HUDView: View {
   private func tr(_ zh: String, _ en: String) -> String { snapshot.isEnglish ? en : zh }
 }
 
+private struct WaveClosure: ViewModifier {
+  let scale: CGFloat
+  func body(content: Content) -> some View { content.scaleEffect(x: 1, y: scale) }
+}
+
 struct HUDRecordingClock {
   let elapsed: TimeInterval
   var isWarning: Bool { elapsed >= 270 }
@@ -352,9 +368,9 @@ private struct HUDTranscript: View, Equatable {
               reader.scrollTo("transcript-end", anchor: .bottom)
             } label: {
               Label(english ? "Latest" : "回到最新", systemImage: "arrow.down")
-                .font(.system(size: 11, weight: .medium)).foregroundStyle(SettingsTheme.leaf)
+                .font(.system(size: 11, weight: .medium)).foregroundStyle(SettingsTheme.hudGreen)
                 .padding(.horizontal, 8).frame(height: 26)
-                .background(SettingsTheme.leaf.opacity(0.12), in: Capsule())
+                .background(SettingsTheme.hudGreen.opacity(0.12), in: Capsule())
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -426,7 +442,7 @@ private struct HUDTranscript: View, Equatable {
       }
     }
     .padding(.horizontal, 12).padding(.vertical, 9)
-    .background(.black.opacity(0.16), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+    .background(foreground.opacity(0.055), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
     .overlay {
       RoundedRectangle(cornerRadius: 13, style: .continuous)
         .strokeBorder(foreground.opacity(contrast == .increased ? 0.5 : 0.07))
@@ -464,7 +480,7 @@ private struct HUDButtonStyle: ButtonStyle {
       .lineLimit(1)
       .foregroundStyle(primary ? SettingsTheme.hudBackground : SettingsTheme.hudForeground)
       .padding(.horizontal, 14).frame(minWidth: 60, minHeight: 34)
-      .background(primary ? SettingsTheme.leaf.opacity(configuration.isPressed ? 0.77 : 1)
+      .background(primary ? SettingsTheme.hudGreen.opacity(configuration.isPressed ? 0.77 : 1)
                   : SettingsTheme.hudForeground.opacity(configuration.isPressed ? 0.22 : hovered ? 0.15 : 0.08), in: Capsule())
       .overlay { Capsule().strokeBorder(SettingsTheme.hudForeground.opacity(contrast == .increased ? 0.6 : hovered ? 0.29 : 0.04)) }
       .contentShape(Capsule())

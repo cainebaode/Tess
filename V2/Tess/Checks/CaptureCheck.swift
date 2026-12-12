@@ -103,6 +103,16 @@ import UniformTypeIdentifiers
             .shape(.ellipse, CGRect(x: 50, y: 100, width: 40, height: 30), 3, .yellow),
             .text("Tess", CGPoint(x: 115, y: 110), 20, .black)
         ]
+        let protectedRect = CGRect(x: 61, y: 45, width: 31, height: 14)
+        let privacyMarks = marks + [.privacyCovers([protectedRect])]
+        let resizedCrop = CGRect(x: 32, y: 25, width: 89, height: 60)
+        let relative = protectedRect.offsetBy(dx: -resizedCrop.minX, dy: -resizedCrop.minY)
+        for visible in [privacyMarks, privacyMarks.filter(\.protectsContent)] {
+            let output = ScreenshotRenderer.render(source: source, pixels: resizedCrop, marks: visible)!
+            let hidden = rgba(output.cropping(to: relative)!)
+            precondition(hidden.enumerated().allSatisfy { $0.offset % 4 == 3 || $0.element == 0 },
+                         "Copy, vision and OCR crops must all retain opaque privacy covers after switching panels")
+        }
         let rendered = ScreenshotRenderer.render(source: source, pixels: full, marks: marks)!
         precondition(rgba(rendered) != rgba(source))
         for region in [CGRect(x: 20, y: 10, width: 170, height: 135), CGRect(x: 70, y: 25, width: 90, height: 100)] {

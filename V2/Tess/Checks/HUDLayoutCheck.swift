@@ -2,8 +2,51 @@ import AppKit
 import SwiftUI
 
 @main @MainActor struct HUDLayoutCheck {
+    static func checkRecordingSpirit() {
+        let side = 88 // The HUD's 44pt slot at Retina scale.
+        func pixels(_ spirit: RecordingSpirit) -> [UInt8] {
+            let view = spirit.frame(width: 44, height: 44).background(.white)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 2
+            guard let image = renderer.cgImage, image.width == side, image.height == side else {
+                preconditionFailure("Spirit must fit its 44pt slot")
+            }
+            // Rendering to grayscale makes edge checks independent of RGBA byte order.
+            var buffer = [UInt8](repeating: 0, count: side * side)
+            buffer.withUnsafeMutableBytes { bytes in
+                let context = CGContext(data: bytes.baseAddress, width: side, height: side,
+                                        bitsPerComponent: 8, bytesPerRow: side,
+                                        space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+                context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+            }
+            return buffer
+        }
+        let soft = pixels(RecordingSpirit(phase: .recording, elapsed: 0.5, level: 0.12, quiet: false, reducedMotion: false))
+        let loud = pixels(RecordingSpirit(phase: .recording, elapsed: 0.5, level: 0.86, quiet: false, reducedMotion: false))
+        precondition(zip(soft, loud).filter { abs(Int($0.0) - Int($0.1)) > 8 }.count > 100,
+                     "A louder syllable must visibly change the character")
+        // Identical poses can differ by one grayscale unit after rasterization.
+        func assertStill(_ first: RecordingSpirit, _ second: RecordingSpirit) {
+            precondition(first.currentPose == second.currentPose, "The character moved while still")
+            precondition(zip(pixels(first), pixels(second)).allSatisfy { abs(Int($0.0) - Int($0.1)) <= 1 },
+                         "The rendered character changed while still")
+        }
+        assertStill(RecordingSpirit(phase: .recording, elapsed: 2.4, level: 0.1, quiet: true, reducedMotion: false),
+                    RecordingSpirit(phase: .recording, elapsed: 3.4, level: 0, quiet: true, reducedMotion: false))
+        assertStill(RecordingSpirit(phase: .recording, elapsed: 0.4, level: 0.8, quiet: false, reducedMotion: true),
+                    RecordingSpirit(phase: .completed, elapsed: 0.9, level: 0, quiet: true, reducedMotion: true))
+        let jump = pixels(RecordingSpirit(phase: .completed, elapsed: 0.345, level: 0, quiet: true, reducedMotion: false))
+        let rest = RecordingSpirit(phase: .completed, elapsed: 0.9, level: 0, quiet: true, reducedMotion: false)
+        precondition(jump != pixels(rest) && rest.currentPose == RecordingSpirit.Pose(), "The completion hop must settle")
+        for i in 0..<side {
+            precondition([jump[i], jump[side * (side - 1) + i], jump[i * side], jump[(i + 1) * side - 1]]
+                .allSatisfy { $0 > 248 }, "The full silhouette and shadow must stay inside the slot")
+        }
+    }
+
     static func main() throws {
         _ = NSApplication.shared
+        checkRecordingSpirit()
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         let text = "请检查 token、PRD 和 SwiftUI 的状态。This sentence keeps short English words together.\n保留段落以及 /tmp/long_project_name/requirements/PRD_document.json 的原始内容。"
         let levels: [Float] = [0, 0.04, 0.18, 0.31, 0.14, 0.43, 0.62, 0.94, 0.58, 0.25, 0.19, 0.61, 0.39, 0.3, 0.1, 0,

@@ -17,6 +17,7 @@ enum TessApplication {
   private var model: AppModel!
   private var statusItem: NSStatusItem!
   private var menuBarIcon: TessMenuBarIconHost?
+  private var rewriteWindow: SelectionRewriteWindow?
   private var resultWindow: NSWindow?
   private var screenshotWindow: ScreenshotWindow?
   private var screenshotDimmingWindows: [NSWindow] = []
@@ -55,7 +56,16 @@ enum TessApplication {
       return
     }
     model = AppModel()
+    FeedbackRecovery.startExpiry(app: model)
     installEditingMenu()
+    model.onClearWorkspaceDrafts = { [weak self] in
+      guard let self else { return }
+      self.rewriteWindow?.close()
+      self.rewriteWindow = nil
+      self.closeScreenshotEditor()
+      try FeedbackRecovery.clearAll(app: self.model)
+    }
+    model.openSelectionRewrite = { [weak self] in self?.rewriteSelection() }
     model.openResult = { [weak self] in self?.openResult() }
     model.openSettings = { [weak self] in self?.openSettings() }
     model.showHUD = { [weak self] in self?.showHUD() }
@@ -198,7 +208,9 @@ enum TessApplication {
       }
     }
     menu.addItem(.separator())
+    item(model.tr("语音修改选区", "Rewrite selection"), #selector(rewriteSelection), "text.cursor", key: .rewriteSelection, enabled: rewriteWindow?.inUse == true || (!model.busy && model.activePanelDictation == nil && screenshotWindow == nil))
     item(model.tr("选区截图", "Capture selection"), #selector(screenshot), "viewfinder", key: .screenshot, enabled: !model.busy)
+    item(model.tr("恢复截图反馈草稿", "Restore screenshot feedback"), #selector(restoreFeedback), "arrow.counterclockwise", enabled: !model.busy && model.activePanelDictation == nil)
     item(model.tr("最近结果", "Latest result"), #selector(latestResult), "clock.arrow.circlepath", key: .result, enabled: !model.busy)
     item(model.manualText.isEmpty ? model.tr("粘贴文字整理", "Edit pasted text") : model.tr("继续文字草稿", "Resume draft"),
          #selector(manualText), "doc.on.clipboard", enabled: !model.busy)
@@ -214,6 +226,14 @@ enum TessApplication {
   @objc private func latestResult() { model.showResult() }
   @objc private func recordWithPrompt(_ sender: NSMenuItem) { model.startRecording(mode: sender.tag == 0 ? .custom1 : .custom2) }
   @objc private func toggleRecording() { model.isRecording ? model.stopRecording() : model.startRecording() }
+  @objc private func rewriteSelection() {
+    if let rewriteWindow, rewriteWindow.inUse { rewriteWindow.resume(); return }
+    guard !model.busy, model.activePanelDictation == nil, screenshotWindow == nil else { return }
+    let window = SelectionRewriteWindow(app: model)
+    rewriteWindow = window
+    window.begin()
+  }
+  @objc private func restoreFeedback() { FeedbackRecovery.open(app: model) }
   @objc private func screenshot() { model.takeScreenshot() }
   @objc private func manualText() { model.newText() }
   @objc private func quit() { NSApplication.shared.terminate(nil) }

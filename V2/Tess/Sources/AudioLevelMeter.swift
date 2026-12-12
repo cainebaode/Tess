@@ -9,12 +9,13 @@ struct AudioLevelMeter {
   mutating func update(rms: Float, interval: TimeInterval) {
     let finite = rms.isFinite ? max(0, rms) : 0
     let db = 20 * log10(max(finite, 0.00001))
-    let normalized = max(0, min(1, (db + 50) / 38))
-    let coefficient: Float = normalized > level ? 0.7 : Float(1 - exp(-interval / 0.18))
+    // The soft knee shows quiet syllables without making steady room noise look loud.
+    let normalized = pow(max(0, min(1, (db + 58) / 46)), 1.35)
+    let coefficient: Float = Float(1 - exp(-max(0, interval) / (normalized > level ? 0.019 : 0.15)))
     level += (normalized - level) * coefficient
     if level < 0.002 { level = 0 }
     history.removeFirst()
     history.append(level)
-    quietDuration = finite < 0.006 ? quietDuration + interval : 0
+    quietDuration = finite < 0.003 ? quietDuration + interval : 0
   }
 }

@@ -48,6 +48,12 @@ enum ScreenshotMark {
   case arrow(CGPoint, CGPoint, CGFloat, ScreenshotInk)
   case stroke([CGPoint], CGFloat, ScreenshotInk)
   case text(String, CGPoint, CGFloat, ScreenshotInk)
+  case privacyCovers([CGRect])
+
+  var protectsContent: Bool {
+    if case .privacyCovers = self { return true }
+    return false
+  }
 }
 
 // History stores edit operations, never bitmap snapshots. A drag contributes only one entry.
@@ -234,6 +240,11 @@ enum ScreenshotRenderer {
     }
     for mark in marks {
       switch mark {
+      case .privacyCovers(let covers):
+        context.setFillColor(CGColor(gray: 0, alpha: 1))
+        for rect in covers {
+          context.fill(CGRect(x: rect.minX, y: height - rect.maxY, width: rect.width, height: rect.height).integral)
+        }
       case .shape(let tool, let rect, let width, let ink):
         context.setStrokeColor(ink.color.cgColor); context.setLineWidth(width)
         let bounds = CGRect(x: rect.minX, y: height - rect.maxY, width: rect.width, height: rect.height)

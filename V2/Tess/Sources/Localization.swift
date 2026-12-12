@@ -11,6 +11,7 @@ struct AppPreferences: Codable {
   var language: InterfaceLanguage = .system
   var holdToRecord = true
   var alwaysPreview = false
+  var fixedBrandColor: Bool? = nil
   var textMode: TextMode = .raw
   var textPrompts: TextPrompts? = nil
   var promptLibrary: [TextPrompt]? = nil
@@ -44,7 +45,14 @@ struct AppPreferences: Codable {
 
   mutating func migrate() {
     let hadSavedShortcuts = shortcutVersion != nil
-    defer { migratePromptCatalog(preserveImplicitBindings: hadSavedShortcuts) }
+    defer {
+      migratePromptCatalog(preserveImplicitBindings: hadSavedShortcuts)
+      if (shortcutVersion ?? 0) < 4 {
+        let action = ShortcutAction.rewriteSelection
+        if bindings[action] == nil, !bindings.values.contains(action.defaults) { bindings[action] = action.defaults }
+        shortcutVersion = 4
+      }
+    }
     guard (shortcutVersion ?? 0) < 3 else { return }
     if (shortcutVersion ?? 0) < 2 {
       if shortcutVersion == nil, bindings[.record] == .legacyRecord { bindings[.record] = .fn }

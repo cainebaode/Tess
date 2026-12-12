@@ -2,6 +2,8 @@ import Foundation
 
 /// Failed reads must never turn into silent overwrites of the user's local files.
 final class LocalStore {
+    static let selectionRewriteFile = "selection-rewrite.json"
+    static let temporaryLifetime: TimeInterval = 24 * 60 * 60
     enum Read<Value> {
         case missing, value(Value), unreadable
     }
@@ -77,12 +79,32 @@ final class LocalStore {
         hasRecoveryFiles = ((try? FileManager.default.contentsOfDirectory(atPath: recoveryDirectory.path)) ?? []).contains { $0.hasSuffix(".json") }
     }
 
-    func discardRecoveryCopies(named name: String) throws {
-        guard FileManager.default.fileExists(atPath: recoveryDirectory.path) else { return }
-        let files = try FileManager.default.contentsOfDirectory(at: recoveryDirectory, includingPropertiesForKeys: nil)
+    func discardRecoveryCopies(named name: String, olderThan cutoff: Date? = nil) throws {
+        let files: [URL]
+        do { files = try FileManager.default.contentsOfDirectory(at: recoveryDirectory, includingPropertiesForKeys: [.contentModificationDateKey]) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return }
         for file in files where file.lastPathComponent.hasSuffix("-" + name) {
+            if let cutoff, try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate.map({ $0 > cutoff }) == true { continue }
             try discardRecoveryCopy(file)
         }
+    }
+
+    func discardRewriteDraft(olderThan cutoff: Date? = nil) throws {
+        let name = Self.selectionRewriteFile
+        let file = directory.appendingPathComponent(name)
+        do {
+            let info = try file.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey])
+            if cutoff.map({ (info.contentModificationDate ?? .distantPast) <= $0 }) ?? true {
+                guard info.isRegularFile == true || info.isSymbolicLink == true else { throw CocoaError(.fileWriteUnknown) }
+                try FileManager.default.removeItem(at: file)
+                unreadableNames.remove(name)
+                failedWrites.remove(name)
+            }
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            unreadableNames.remove(name)
+            failedWrites.remove(name)
+        }
+        try discardRecoveryCopies(named: name, olderThan: cutoff)
     }
 
     private func preserve(_ data: Data, name: String) throws -> URL {

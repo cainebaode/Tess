@@ -49,6 +49,9 @@ struct APIConfigEditor: View {
                         }
                         field(app.tr("接口根地址", "Base URL"), value: $configuration.baseURL)
                         field("Model ID", value: $configuration.modelID)
+                        Toggle(app.tr("此模型支持图片输入", "This model accepts images"), isOn: $configuration.supportsImageInput)
+                            .help(app.tr("按服务商的模型能力启用。看图提问每次发送前都会显示实际选区和接收方。", "Enable for an image-capable model. Tess previews the crop and its recipient before each request."))
+                            .padding(.vertical, 7)
                         if configuration.protocolKind == .anthropic {
                             field(app.tr("Workspace ID（可选）", "Workspace ID (optional)"), value: $configuration.workspaceID)
                         }

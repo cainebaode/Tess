@@ -11,13 +11,13 @@ struct TessMenuBarIcon: View {
   var visibility: TessMenuIconVisibility
 
   private var motion: TessIconMotion {
-    if app.phase == .recording { return .listening }
+    if app.activePanelDictation?.phase == .recording || app.phase == .recording { return .listening }
     if app.phase == .idle { return TessIconMotion(phase: app.hudFeedback) }
     return .still
   }
 
   var body: some View {
-    TessStateIcon(menuBar: true, size: 18, motion: motion, isActive: visibility.visible)
+    TessStateIcon(menuBar: true, size: 18, motion: motion, isActive: visibility.visible, session: app.hudSessionID)
       .frame(width: 22, height: 22)
       .allowsHitTesting(false)
       .accessibilityHidden(true)

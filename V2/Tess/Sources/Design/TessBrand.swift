@@ -5,9 +5,11 @@ import CoreText
   static let avatar = image("TessAvatar")
   static let mascot = image("TessMascot")
   static let menuBar = image("TessMenuBar")
-  static let avatarBlink = image("TessAvatarBlink")
+  static let avatarLean = image("TessAvatarLean")
+  static let menuBarLean = image("TessMenuBarLean")
+  static let avatarNod = image("TessAvatarBlink")
   static let avatarTurn = image("TessAvatarTurn")
-  static let menuBarBlink = image("TessMenuBarBlink")
+  static let menuBarNod = image("TessMenuBarBlink")
   static let menuBarTurn = image("TessMenuBarTurn")
   static let wordmarkFontName = "SourceSans3-Semibold"
 
@@ -46,10 +48,7 @@ struct TessMascot: View {
   var height: CGFloat = 140
 
   var body: some View {
-    Image(nsImage: TessBrand.mascot)
-      .resizable().interpolation(.high).scaledToFit()
-      .frame(width: height, height: height)
-      .accessibilityHidden(true)
+    TessStateIcon(size: height, motion: .greeting)
   }
 }
 

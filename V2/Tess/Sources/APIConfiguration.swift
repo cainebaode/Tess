@@ -22,6 +22,16 @@ struct APIConfiguration: Identifiable, Codable, Sendable {
     var modelID = ""
     var workspaceID = ""
     var allowsUnauthenticatedLocal = false
+    // An absent capability on a pre-2.1 configuration is text-only. Bind the
+    // declaration to its exact model and endpoint so changing either resets it.
+    var imageInputIdentity: String? = nil
+    var supportsImageInput: Bool {
+        get { imageInputIdentity == modelIdentity }
+        set { imageInputIdentity = newValue ? modelIdentity : nil }
+    }
+    private var modelIdentity: String {
+        [protocolKind.rawValue, endpoint?.absoluteString ?? baseURL, modelID.trimmingCharacters(in: .whitespacesAndNewlines)].joined(separator: "\n")
+    }
     fileprivate(set) var credentialID: UUID?
     fileprivate(set) var credentialOrigin: String?
     fileprivate(set) var testStatus: APITestStatus = .untested

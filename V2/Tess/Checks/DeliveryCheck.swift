@@ -134,7 +134,107 @@ import Carbon
         precondition(neverExposed?.element == nil, "A stable window alone cannot authorize a paste")
     }
 
+    static func checkRewriteSelection() async {
+        let original = "付款 3,800 元。\n12 月 18 日前确认 👩🏽‍💻，不能延期。"
+        let range = NSRange(location: 3, length: original.utf16.count)
+        func matches(_ value: String, _ current: NSRange) -> Bool {
+            DeliveryService.rewriteSelectionMatches(range: current, text: value, expectedRange: range, expectedText: original)
+        }
+        precondition(matches(original, range))
+        precondition(!matches(original.replacingOccurrences(of: "3,800", with: "8,300"), range))
+        precondition(!matches(original, NSRange(location: 4, length: range.length)))
+        precondition(!matches(original, NSRange(location: 3, length: 0)))
+        let accented = "e\u{301}é"
+        let other = "ée\u{301}"
+        precondition(accented == other)
+        precondition(accented.utf16.count == other.utf16.count)
+        precondition(!DeliveryService.rewriteSelectionMatches(range: range, text: accented, expectedRange: range, expectedText: other))
+        let rich = NSMutableAttributedString(string: original, attributes: [.foregroundColor: NSColor.labelColor])
+        precondition(DeliveryService.hasUniformRewriteStyle(rich))
+        rich.addAttribute(.link, value: URL(string: "https://example.org")!, range: NSRange(location: 0, length: 2))
+        precondition(!DeliveryService.hasUniformRewriteStyle(rich))
+        rich.removeAttribute(.link, range: NSRange(location: 0, length: 2))
+        rich.addAttribute(.font, value: NSFont.boldSystemFont(ofSize: 17), range: NSRange(location: 3, length: 5))
+        precondition(!DeliveryService.hasUniformRewriteStyle(rich))
+
+        // In-memory NSTextViews exercise AppKit's actual selected-text AX
+        // accessors. Replace only the system focus/AX IPC with local objects.
+        _ = NSApplication.shared
+        let editor = NSTextView(frame: .zero)
+        let otherEditor = NSTextView(frame: .zero)
+        editor.isRichText = false
+        editor.isEditable = true
+        let document = "头部 " + original + " 尾部"
+        editor.string = document
+        otherEditor.string = "另一个窗口的文稿"
+        editor.setSelectedRange(range)
+        let window = AXUIElementCreateApplication(123), field = AXUIElementCreateApplication(124)
+        let secondWindow = AXUIElementCreateApplication(125), secondField = AXUIElementCreateApplication(126)
+        let target = DeliveryService.RewriteSelection(pid: 12, applicationID: "test.editor", appName: "Editor",
+                                                      window: window, element: field, range: range, original: original, writable: true)
+        let initial = DeliveryService.RewriteFocus(pid: 12, applicationID: "test.editor", window: window, element: field)
+        var focus = initial
+        var permitsWrite = true, moveAtWrite = false
+        var writes = 0, delayedReadbacks = 0
+        let second = DeliveryService.RewriteFocus(pid: 12, applicationID: "test.editor", window: secondWindow, element: field)
+        let access = DeliveryService.RewriteFieldAccess(focus: { focus }, writable: { permitsWrite },
+            selection: { editor.accessibilitySelectedTextRange() }, selectedText: { editor.accessibilitySelectedText() },
+            plain: { _ in true }, read: { range in
+                if writes == 1 && delayedReadbacks > 0 {
+                    delayedReadbacks -= 1
+                    return nil
+                }
+                guard NSMaxRange(range) <= editor.string.utf16.count else { return nil }
+                return (editor.string as NSString).substring(with: range)
+            }, setSelection: { range in
+                editor.setAccessibilitySelectedTextRange(range)
+                return editor.accessibilitySelectedTextRange() == range
+            }, setText: { _, _, text in
+                writes += 1
+                if moveAtWrite { focus = second }
+                editor.setAccessibilitySelectedText(text)
+                return .success
+            })
+        let revision = "12 月 18 日前确认付款 3,800 元。不能延期。👩🏽‍💻"
+        for changed in [second, .init(pid: 12, applicationID: "test.editor", window: window, element: secondField),
+                        .init(pid: 45, applicationID: "other", window: window, element: field)] {
+            focus = changed
+            guard case .unavailable = await access.replace(target, with: revision) else { preconditionFailure("Changed focus must block") }
+        }
+        focus = initial
+        permitsWrite = false
+        guard case .unavailable = await access.replace(target, with: revision) else { preconditionFailure("Now read-only") }
+        permitsWrite = true
+        editor.string = document.replacingOccurrences(of: "3,800", with: "8,300")
+        editor.setSelectedRange(range)
+        guard case .unavailable = await access.replace(target, with: revision) else { preconditionFailure("Same-length change") }
+        precondition(writes == 0)
+
+        editor.string = document
+        editor.setSelectedRange(range)
+        delayedReadbacks = 2
+        guard case .replaced(let receipt) = await access.replace(target, with: revision) else { preconditionFailure("Targeted AX replacement") }
+        precondition(editor.string == "头部 " + revision + " 尾部" && writes == 1 && delayedReadbacks == 0)
+        focus = second
+        guard case .unavailable = await access.undo(receipt) else { preconditionFailure("New window cannot undo") }
+        focus = initial
+        let savedCaret = editor.selectedRange()
+        editor.string = editor.string.replacingOccurrences(of: "3,800", with: "8,300")
+        editor.setSelectedRange(savedCaret)
+        guard case .unavailable = await access.undo(receipt) else { preconditionFailure("Do not undo a same-length user edit") }
+        editor.string = "头部 " + revision + " 尾部"
+        editor.setSelectedRange(savedCaret)
+        guard case .restored = await access.undo(receipt) else { preconditionFailure("Guarded inverse replacement") }
+        precondition(editor.string == document)
+        editor.setSelectedRange(range)
+        moveAtWrite = true
+        guard case .unconfirmed = await access.replace(target, with: revision) else { preconditionFailure("Lost focus during AX operation") }
+        precondition(otherEditor.string == "另一个窗口的文稿")
+        precondition(editor.string == "头部 " + revision + " 尾部" && writes == 3)
+    }
+
     static func main() async {
+        await checkRewriteSelection()
         await checkSharedFocus()
         checkCompatibilityInteractionGuard()
         // Reproduce the user's AX noValue without querying a real application.
@@ -325,6 +425,6 @@ import Carbon
         }
         guard case .unavailable = await cancelledDiagnostic.value else { preconditionFailure("Cancellation must not write diagnostics or copy text") }
         precondition(diagnosticDelivery.diagnosticReport == countBeforeCancellation)
-        print("Delivery checks passed: shared app/system focus, cold editor recovery, window/interaction changes, expiry and cancellation, Electron capabilities, existing compatibility paths, private diagnostics and clipboard restoration. Isolated callbacks and pasteboard only.")
+        print("Delivery checks passed: shared app/system focus, cold editor recovery, window/interaction changes, expiry and cancellation, Electron capabilities, existing compatibility paths, private diagnostics and clipboard restoration. Targeted replacement and guarded undo passed with in-memory NSTextViews, simulated focus, and a private pasteboard.")
     }
 }

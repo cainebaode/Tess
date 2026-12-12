@@ -1,5 +1,43 @@
 import Foundation
 @main struct TextCheck {
+  static func checkScreenshotRequests() throws {
+    let png = Data([137, 80, 78, 71, 13, 10, 26, 10])
+    for kind in APIProtocol.allCases {
+      var config = APIConfiguration()
+      config.protocolKind = kind
+      config.baseURL = "https://example.com/v1"
+      config.modelID = "vision-fixture"
+      let address = try APIAddress(baseURL: config.baseURL, protocolKind: kind)
+      let plainJSON = try JSONEncoder().encode(config)
+      let old = try JSONDecoder().decode(APIConfiguration.self, from: plainJSON)
+      precondition(!old.supportsImageInput)
+      func body(_ image: Data?) throws -> [String: Any] {
+        let request = try TextService().contentRequest(instruction: "Use this passage.", material: "selected OCR",
+          configuration: config, address: address, key: "", timeout: 60, imagePNG: image)
+        return try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
+      }
+      let plainMessages = try body(nil)["messages"] as! [[String: String]]
+      precondition(plainMessages.last?["content"] == "selected OCR")
+      do { _ = try body(png); preconditionFailure("Text-only configurations must reject images") }
+      catch let error as TextServiceFailure { precondition(error.category == .unsupported) }
+      config.supportsImageInput = true
+      let saved = try JSONDecoder().decode(APIConfiguration.self, from: JSONEncoder().encode(config))
+      precondition(saved.supportsImageInput)
+      let messages = try body(png)["messages"] as! [[String: Any]]
+      let blocks = messages.last!["content"] as! [[String: Any]]
+      precondition(blocks.count == 2 && blocks[1]["text"] as? String == "selected OCR")
+      if kind == .openAI {
+        let url = (blocks[0]["image_url"] as! [String: String])["url"]
+        precondition(url == "data:image/png;base64," + png.base64EncodedString())
+      } else {
+        let source = blocks[0]["source"] as! [String: String]
+        precondition(source["media_type"] == "image/png" && source["data"] == png.base64EncodedString())
+      }
+      config.modelID = "new-model"
+      precondition(!config.supportsImageInput)
+    }
+  }
+
   static func checkCustomPrompts() throws {
     let prompt = TextPrompt(name: "摘要与翻译", instructions: "将材料总结成三条英文要点。")
     let roundTrip = try JSONDecoder().decode(TextPrompt.self, from: JSONEncoder().encode(prompt))
@@ -164,6 +202,7 @@ import Foundation
   @MainActor static func main() async throws {
     try checkPrompts()
     try checkCustomPrompts()
+    try checkScreenshotRequests()
     try checkSparkSearchDisabled()
     try checkSparkResponses()
     let endpoint = try APIAddress(baseURL: "https://example.com/v1/", protocolKind: .openAI)

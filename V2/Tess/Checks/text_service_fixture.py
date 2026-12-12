@@ -14,7 +14,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         if request['model'] == 'slow':
             time.sleep(10)
-        if request['model'] == 'invalid':
+        if request['model'] == 'rewrite-check':
+            material = json.loads(request['messages'][-1]['content'])
+            assert material == dict(original='请在 12 月 18 日付款 3,800 元。\n完成后请回信。', instruction='压成三句，保留日期和金额')
+            content = '12 月 18 日付款 3,800 元。\n请回信。'
+        elif request['model'] == 'invalid':
             content = 'invalid JSON'
         else:
             content = json.dumps(dict(corrected='产品需求 PRD', edits=[dict(

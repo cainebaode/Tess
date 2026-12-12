@@ -20,9 +20,9 @@ struct ScreenshotEditorView: View {
   private var compact: Bool { screenSize.width < 650 }
   private var toolbarWidth: CGFloat { min(compact ? 344 : 622, screenSize.width - 24) }
   private var hasStatusMessage: Bool { error != nil || app.storageNotice != nil || saved }
-  private var toolbarHeight: CGFloat { (compact ? 86 : 48) + (hasStatusMessage ? 32 : 0) }
+  private var toolbarHeight: CGFloat { (compact ? 86 : 48) + 43 + (hasStatusMessage ? 32 : 0) }
   private var shortcutsEnabled: Bool {
-    textPoint == nil && !editingText && !showingText && !showingPalette
+    action == nil && textPoint == nil && !editingText && !showingText && !showingPalette
       && resizeStart == nil && stroke.isEmpty && shape == nil && !ignoringDrag
   }
   private func clampedOrigin(_ point: CGPoint) -> CGPoint {
@@ -41,6 +41,15 @@ struct ScreenshotEditorView: View {
 
   private typealias Tool = ScreenshotTool
   private typealias Ink = ScreenshotInk
+  @State private var action: ScreenshotAction?
+  @State private var conversation: ScreenshotConversation?
+  @State private var feedback: FeedbackSession?
+  // Anchor feedback coordinates to the crop as it was when the session began.
+  @State private var feedbackBase = ScreenshotHistory()
+  @State private var feedbackBasePixels = CGRect.zero
+  @State private var appliedFeedbackCrop = CGRect.zero
+  @State private var appliedFeedbackCovers: [CGRect] = []
+  @State private var panelOpposite = false
   @State private var tool = Tool.rectangle
   @State private var ink = Ink.red
   @State private var original: CGImage?
@@ -83,9 +92,15 @@ struct ScreenshotEditorView: View {
   var body: some View {
     ZStack(alignment: .topLeading) {
       ScreenshotBackdropView(image: background, size: screenSize)
-      canvas.offset(x: canvasRect.minX, y: canvasRect.minY)
-      if original != nil { resizeControls }
-      if resizeStart != nil || tool == .move {
+      if action == .feedback, let feedback {
+        FeedbackCanvas(session: feedback)
+          .frame(width: canvasSize.width, height: canvasSize.height)
+          .offset(x: canvasRect.minX, y: canvasRect.minY)
+      } else {
+        canvas.allowsHitTesting(action == nil).offset(x: canvasRect.minX, y: canvasRect.minY)
+      }
+      if original != nil && action == nil { resizeControls }
+      if action == nil && (resizeStart != nil || tool == .move) {
         Text("\(Int(pixelRect.width)) × \(Int(pixelRect.height)) px")
           .font(.system(size: 11, weight: .medium, design: .monospaced))
           .foregroundStyle(.white).padding(.horizontal, 8).padding(.vertical, 4)
@@ -93,11 +108,16 @@ struct ScreenshotEditorView: View {
           .offset(x: max(8, min(canvasRect.minX + 8, screenSize.width - 155)), y: max(8, canvasRect.minY - 30))
           .allowsHitTesting(false)
       }
-      VStack(spacing: 6) {
-        toolbar
-        if hasStatusMessage { statusMessage }
-      }.frame(width: toolbarWidth).offset(x: toolbarOrigin.x, y: toolbarOrigin.y)
-        .opacity(resizeStart == nil ? 1 : 0).allowsHitTesting(resizeStart == nil)
+      if let action {
+        workspacePanel(action)
+      } else {
+        VStack(spacing: 6) {
+          actionBar
+          toolbar
+          if hasStatusMessage { statusMessage }
+        }.frame(width: toolbarWidth).offset(x: toolbarOrigin.x, y: toolbarOrigin.y)
+          .opacity(resizeStart == nil ? 1 : 0).allowsHitTesting(resizeStart == nil)
+      }
     }.frame(width: screenSize.width, height: screenSize.height)
     .coordinateSpace(name: "screenshotScreen")
     .background(CaptureKeyHandler(handle: editorKeyDown))
@@ -107,11 +127,11 @@ struct ScreenshotEditorView: View {
     .onChange(of: imageURL) { _, _ in load() }
     .onChange(of: tool) { _, _ in _ = commitText() }
     .onChange(of: editingText) { _, focused in if !focused { _ = commitText() } }
-    .onExitCommand { cancel() }
+    .onExitCommand { if action != nil { closeAction() } else { cancel() } }
     .onChange(of: showingText) { _, visible in
       if !visible { recognitionTask?.cancel(); isRecognizing = false }
     }
-    .onDisappear { discarding = true; recognitionTask?.cancel(); NSCursor.arrow.set() }
+    .onDisappear { discarding = true; recognitionTask?.cancel(); closeAction(); NSCursor.arrow.set() }
   }
 
   private var canvas: some View {
@@ -165,6 +185,109 @@ struct ScreenshotEditorView: View {
         }
       }.frame(width: canvasSize.width, height: canvasSize.height, alignment: .topLeading).clipped()
       .overlay(Rectangle().stroke(.white.opacity(0.8), lineWidth: 1).allowsHitTesting(false))
+  }
+
+  private var actionBar: some View {
+    HStack(spacing: 4) {
+      ForEach(ScreenshotAction.allCases, id: \.self) { option in
+        Button { openAction(option) } label: {
+          Label(option.title(app), systemImage: option.symbol)
+            .padding(.horizontal, 9).frame(height: 30)
+        }.buttonStyle(CaptureButtonStyle(selected: action == option))
+          .disabled(original == nil)
+          .help(option == .translate
+            ? app.tr("识别文字后发送原文与目标语言", "Send extracted text and target language for translation")
+            : (option == .ask ? app.tr("根据文字提问，发送图片前先预览", "Ask about text or preview an image request")
+                              : app.tr("在本机标注位置与说明", "Mark positions and record notes on this Mac")))
+      }
+    }.font(.system(size: 13, weight: .semibold))
+      .padding(3).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 11))
+  }
+
+  private func workspacePanel(_ selected: ScreenshotAction) -> some View {
+    let margin: CGFloat = 10
+    let width = min(382, screenSize.width - margin * 2)
+    let height = min(540, screenSize.height - margin * 2)
+    let rightSpace = screenSize.width - canvasRect.maxX
+    let preferRight = rightSpace >= canvasRect.minX
+    let onRight = panelOpposite ? !preferRight : preferRight
+    let preferredX = onRight ? canvasRect.maxX + margin : canvasRect.minX - width - margin
+    let x = min(max(margin, preferredX), screenSize.width - width - margin)
+    // If neither side fits, use room above or below before covering the crop.
+    let verticalRoom = max(canvasRect.minY, screenSize.height - canvasRect.maxY)
+    let useVertical = !panelOpposite && max(rightSpace, canvasRect.minX) < width && verticalRoom >= 260
+    let actualHeight = useVertical ? min(height, verticalRoom - margin * 2) : height
+    let preferredY = useVertical
+      ? (canvasRect.minY >= screenSize.height - canvasRect.maxY ? canvasRect.minY - actualHeight - margin : canvasRect.maxY + margin)
+      : canvasRect.midY - height / 2
+    let y = min(max(margin, preferredY), screenSize.height - actualHeight - margin)
+    return VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        actionBar
+        Spacer(minLength: 0)
+        Button { panelOpposite.toggle() } label: { Image(systemName: "arrow.left.arrow.right") }
+          .help(app.tr("面板移到另一侧", "Move panel to the other side"))
+        Button { closeAction() } label: { Image(systemName: "xmark") }
+          .help(app.tr("返回截图 Esc", "Back to capture Esc"))
+      }.buttonStyle(.borderless)
+      Divider()
+      if selected == .feedback, let feedback { FeedbackPanel(session: feedback) }
+      else if let conversation {
+        ScrollView { ScreenshotConversationPanel(session: conversation, action: selected).id(selected) }
+          .frame(maxWidth: .infinity, alignment: .leading)
+      }
+    }.padding(12).frame(width: width, height: actualHeight, alignment: .topLeading)
+      .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 15))
+      .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(SettingsTheme.border))
+      .shadow(color: .black.opacity(0.2), radius: 12, y: 4)
+      .offset(x: useVertical ? max(margin, min(canvasRect.midX - width / 2, screenSize.width - width - margin)) : x, y: y)
+  }
+
+  private func openAction(_ selected: ScreenshotAction) {
+    guard selected != action, commitText() else { return }
+    closeAction()
+    switch selected {
+    case .feedback:
+      if feedback == nil {
+        guard let image = render() else { return }
+        feedbackBase = history
+        feedbackBasePixels = pixelRect
+        appliedFeedbackCrop = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        appliedFeedbackCovers = []
+        feedback = FeedbackSession(image: image, app: app)
+      }
+    case .translate, .ask:
+      if conversation == nil {
+        guard let image = render() else { return }
+        conversation = ScreenshotConversation(image: image, app: app)
+      }
+      conversation?.open(selected)
+    }
+    action = selected
+  }
+
+  private func closeAction() {
+    feedback?.cancelVoice(); conversation?.close()
+    if action == .feedback, let document = feedback?.document,
+       document.crop != appliedFeedbackCrop || document.covers != appliedFeedbackCovers {
+      // Rebuild from the entry state so undoing or adjusting a cover inside
+      // feedback also updates copying, OCR and subsequent conversations.
+      var edited = feedbackBase
+      let offset = feedbackBasePixels.origin
+      if !document.covers.isEmpty {
+        edited.add(.privacyCovers(document.covers.map { $0.offsetBy(dx: offset.x, dy: offset.y) }))
+      }
+      let next = document.crop.offsetBy(dx: offset.x, dy: offset.y)
+      if next != feedbackBasePixels {
+        edited.setCrop(ScreenshotGeometry.frame(for: next, in: sourceFrame, imageSize: imageSize), original: selectionRect)
+      }
+      history = edited
+      appliedFeedbackCrop = document.crop
+      appliedFeedbackCovers = document.covers
+      conversation = nil; recognizedCrop = nil; recognizedText = ""; hasRecognitionResult = false
+      needsSave = true; _ = updatePreview()
+    }
+    action = nil
   }
 
   private var toolbar: some View {
@@ -429,6 +552,7 @@ struct ScreenshotEditorView: View {
   }
 
   private func load() {
+    closeAction(); conversation = nil; feedback = nil; panelOpposite = false
     recognitionTask?.cancel(); showingText = false
     original = nil; preview = nil; history = ScreenshotHistory(); shape = nil; stroke = []; liveFrame = nil
     resizeStart = nil; dragImage = nil; toolbarPosition = nil; recognizedCrop = nil; ignoringDrag = false
@@ -486,6 +610,7 @@ struct ScreenshotEditorView: View {
 
   private func editorKeyDown(_ event: NSEvent) -> Bool {
     if event.keyCode == 53 {
+      if action != nil { closeAction(); return true }
       if showingText { showingText = false; return true }
       if showingPalette { showingPalette = false; return true }
       if resizeStart != nil || shape != nil || !stroke.isEmpty {
@@ -580,6 +705,8 @@ struct ScreenshotEditorView: View {
   }
 
   private func didEdit() {
+    recognizedCrop = nil; recognizedText = ""; hasRecognitionResult = false
+    conversation?.close(); conversation = nil; feedback?.cancelVoice(); feedback = nil
     needsSave = true; error = nil; saved = false; retryAction = .preview
     _ = updatePreview()
   }
@@ -597,7 +724,7 @@ struct ScreenshotEditorView: View {
 
   private func render(includeMarks: Bool = true) -> CGImage? {
     guard let original else { return nil }
-    return ScreenshotRenderer.render(source: original, pixels: pixelRect, marks: includeMarks ? history.marks : [])
+    return ScreenshotRenderer.render(source: original, pixels: pixelRect, marks: includeMarks ? history.marks : history.marks.filter(\.protectsContent))
   }
 
   private func updatePreview() -> Bool {

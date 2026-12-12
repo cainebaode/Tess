@@ -89,7 +89,7 @@ import Carbon
     old.textPrompts = TextPrompts(common: "已有的通用规则", light: "已有轻量规则", list: "已有列表规则", polish: "已有润色规则")
     var migrated = try JSONDecoder().decode(AppPreferences.self, from: JSONEncoder().encode(old))
     migrated.migrate()
-    precondition(migrated.alwaysPreview && migrated.shortcutVersion == 3)
+    precondition(migrated.alwaysPreview && migrated.shortcutVersion == 4)
     precondition(migrated.bindings[.record] == .fn && migrated.bindings[.result] == nil)
     precondition(migrated.bindings[.screenshot] == old.bindings[.screenshot])
     precondition(migrated.bindings[.custom1] == old.bindings[.recordLight])
@@ -106,9 +106,19 @@ import Carbon
 
     var fresh = AppPreferences()
     fresh.migrate()
-    precondition(fresh.bindings.count == 5 && fresh.bindings[.record] == .fn)
+    precondition(fresh.bindings.count == 6 && fresh.bindings[.record] == .fn)
     precondition(fresh.prompt(for: .custom1)?.id == "cleanup" && fresh.prompt(for: .custom2)?.id == "agent")
     precondition(fresh.availablePrompts == TextPrompt.defaults)
+
+    var v2 = fresh
+    v2.shortcutVersion = 3
+    v2.bindings[.rewriteSelection] = nil
+    v2.bindings[.screenshot] = ShortcutAction.rewriteSelection.defaults
+    v2.migrate()
+    precondition(v2.bindings[.rewriteSelection] == nil && v2.bindings[.screenshot] == ShortcutAction.rewriteSelection.defaults)
+    fresh.bindings[.rewriteSelection] = nil
+    fresh.migrate()
+    precondition(fresh.bindings[.rewriteSelection] == nil, "Do not restore a shortcut the user removed")
 
     var build30 = AppPreferences()
     build30.shortcutVersion = 3

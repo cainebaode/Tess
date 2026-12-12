@@ -4,10 +4,10 @@ import Carbon
 import Observation
 
 enum ShortcutAction: String, Codable, CaseIterable, Identifiable, Sendable {
-  case record, custom1, custom2, screenshot, result
+  case record, custom1, custom2, screenshot, result, rewriteSelection
   // Legacy keys are decoded for migration, never registered.
   case recordLight, recordList, recordPolish
-  static let allCases: [ShortcutAction] = [.record, .custom1, .custom2, .screenshot, .result]
+  static let allCases: [ShortcutAction] = [.record, .custom1, .custom2, .screenshot, .result, .rewriteSelection]
   static let voiceActions: [ShortcutAction] = [.record, .custom1, .custom2]
   var id: String { rawValue }
   var recordMode: TextMode? {
@@ -15,7 +15,7 @@ enum ShortcutAction: String, Codable, CaseIterable, Identifiable, Sendable {
     case .record: .raw
     case .custom1: .custom1
     case .custom2: .custom2
-    case .screenshot, .result, .recordLight, .recordList, .recordPolish: nil
+    case .screenshot, .result, .rewriteSelection, .recordLight, .recordList, .recordPolish: nil
     }
   }
   var defaults: ShortcutBinding {
@@ -24,6 +24,7 @@ enum ShortcutAction: String, Codable, CaseIterable, Identifiable, Sendable {
     case .custom1, .recordLight: ShortcutBinding(keyCode: 63, modifiers: UInt32(shiftKey))
     case .recordList: ShortcutBinding(keyCode: 63, modifiers: UInt32(controlKey))
     case .custom2, .recordPolish: ShortcutBinding(keyCode: 63, modifiers: UInt32(optionKey))
+    case .rewriteSelection: ShortcutBinding(keyCode: 14, modifiers: UInt32(controlKey | optionKey))
     case .screenshot, .result: ShortcutBinding(keyCode: self == .screenshot ? 1 : 15,
                                             modifiers: UInt32(controlKey | optionKey))
     }

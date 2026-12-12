@@ -137,7 +137,7 @@ final class AudioRecorder {
                 self.onError?(RecordingError.inputChanged)
             }
         }
-        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.updateMeter(sessionID: sessionID) }
         }
         self.timer = timer
@@ -200,7 +200,7 @@ final class AudioRecorder {
         lastMeterTime = now
         level = meter.level
         levelHistory = meter.history
-        isQuiet = meter.quietDuration >= 1.2
+        isQuiet = meter.quietDuration >= 0.7
         if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
             _ = stop()
             onError?(RecordingError.permissionDenied)

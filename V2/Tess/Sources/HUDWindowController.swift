@@ -32,7 +32,6 @@ import SwiftUI
     panel.hidesOnDeactivate = false
     panel.isMovable = false
     panel.isReleasedWhenClosed = false
-    panel.appearance = NSAppearance(named: .darkAqua)
     displayObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                              object: nil, queue: .main) { [weak self] _ in
       Task { @MainActor in

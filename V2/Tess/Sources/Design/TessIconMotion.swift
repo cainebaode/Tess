@@ -1,76 +1,114 @@
 import SwiftUI
 
+/// Recording follows the meter's own sampling clock. Other gestures play once on entry.
+struct LiveRecordingSpirit: View {
+  let phase: HUDPhase
+  let elapsed: TimeInterval
+  let level: Double
+  let quiet: Bool
+  let reducedMotion: Bool
+  let isVisible: Bool
+  let session: UUID?
+  @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+
+  var body: some View {
+    Group {
+      if !isVisible || reducedMotion || systemReduceMotion {
+        RecordingSpirit(phase: phase, elapsed: 0, level: 0, quiet: true, reducedMotion: true)
+      } else {
+        switch phase {
+        case .recording:
+          RecordingSpirit(phase: phase, elapsed: elapsed, level: level, quiet: quiet, reducedMotion: false)
+        case .preparing, .transcribing, .processing, .delivering, .completed, .copied:
+          SpiritGesture(phase: phase)
+            .id(phase)
+            .id(session)
+        case .failed, .cancelled, .selectingTarget:
+          RecordingSpirit(phase: phase, elapsed: 0, level: 0, quiet: true, reducedMotion: false)
+        }
+      }
+    }
+    .accessibilityHidden(true)
+    .allowsHitTesting(false)
+  }
+}
+
+private struct SpiritGesture: View {
+  let phase: HUDPhase
+  @State private var start = Date.now
+
+  var body: some View {
+    let frames = (0...30).map { start.addingTimeInterval(Double($0) / 24) }
+    TimelineView(.explicit(frames)) { context in
+      RecordingSpirit(phase: phase, elapsed: max(0, context.date.timeIntervalSince(start)),
+                      level: 0, quiet: true, reducedMotion: false)
+    }
+  }
+}
+
 enum TessIconMotion: Equatable {
-  case still, listening, completed
+  case still, listening, completed, greeting
 
   init(phase: HUDPhase) {
     switch phase {
-    case .recording: self = .listening
+    case .preparing, .recording: self = .listening
     case .completed, .copied: self = .completed
     default: self = .still
     }
   }
 }
 
-/// Finite facial animation. Every frame uses the same canvas and fixed placement.
+/// Fixed-size renders from the same mesh. A pose is held without a display timer.
 struct TessStateIcon: View {
   var menuBar = false
   var size: CGFloat
   var motion: TessIconMotion
   var isActive = true
   var previewReduceMotion = false
+  var session: UUID?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var frame = Frame.rest
-  @State private var playback: Task<Void, Never>?
 
-  private enum Frame: Int {
-    case rest, blink, turn
-  }
-
+  private enum Frame: Int { case rest, lean, turned, nod }
   private var canAnimate: Bool { isActive && !reduceMotion && !previewReduceMotion }
 
-  // NSImages are cached by TessBrand; evaluating the list mounts all three frames
-  // before the first action, without rebuilding image data on each frame change.
-  private var frames: [NSImage] {
-    menuBar
-      ? [TessBrand.menuBar, TessBrand.menuBarBlink, TessBrand.menuBarTurn]
-      : [TessBrand.avatar, TessBrand.avatarBlink, TessBrand.avatarTurn]
+  private struct Playback: Equatable {
+    var motion: TessIconMotion
+    var animated: Bool
+    var session: UUID?
   }
 
   var body: some View {
-    let visibleFrame = canAnimate && motion != .still ? frame : .rest
-    Image(nsImage: frames[visibleFrame.rawValue])
+    let frames = menuBar
+      ? [TessBrand.menuBar, TessBrand.menuBarLean, TessBrand.menuBarTurn, TessBrand.menuBarNod]
+      : [size >= 100 ? TessBrand.mascot : TessBrand.avatar, TessBrand.avatarLean, TessBrand.avatarTurn, TessBrand.avatarNod]
+    Image(nsImage: frames[canAnimate && motion != .still ? frame.rawValue : 0])
+      .renderingMode(menuBar ? .template : .original)
       .resizable().interpolation(.high).scaledToFit()
       .frame(width: size, height: size)
-      .transaction { $0.animation = nil }
       .accessibilityHidden(true)
-      .onChange(of: motion) { _, _ in play() }
-      .onChange(of: canAnimate) { _, allowed in if !allowed { stop() } }
-      .onDisappear { stop() }
-  }
-
-  private func play() {
-    stop()
-    guard canAnimate, motion != .still else { return }
-    let sequence: [(Frame, Double)] = motion == .listening
-      ? [(.rest, 0.4), (.turn, 0.4), (.rest, 2.2), (.blink, 0.12)]
-      : [(.blink, 0.12)]
-    playback = Task { @MainActor in
-      for (next, duration) in sequence {
-        guard !Task.isCancelled else { return }
-        frame = next
-        do { try await Task.sleep(for: .seconds(duration)) }
-        catch { return }
+      .task(id: Playback(motion: motion, animated: canAnimate, session: session)) {
+        frame = .rest
+        guard canAnimate else { return }
+        do {
+          switch motion {
+          case .greeting:
+            frame = .turned
+            try await Task.sleep(for: .milliseconds(120))
+            frame = .lean
+            try await Task.sleep(for: .milliseconds(110))
+            frame = .rest
+          case .listening:
+            frame = .lean
+            try await Task.sleep(for: .milliseconds(90))
+            frame = .turned
+          case .completed:
+            frame = .nod
+            try await Task.sleep(for: .milliseconds(150))
+            frame = .rest
+          case .still: break
+          }
+        } catch { /* Replaced or hidden. The new task owns the pose. */ }
       }
-      guard !Task.isCancelled else { return }
-      frame = .rest
-      playback = nil
-    }
-  }
-
-  private func stop() {
-    playback?.cancel()
-    playback = nil
-    frame = .rest
   }
 }

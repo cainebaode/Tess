@@ -29,6 +29,15 @@ import Foundation
         // A new recording begins without residual amplitude from its predecessor.
         meter = AudioLevelMeter()
         precondition(meter.level == 0 && meter.quietDuration == 0 && meter.history.allSatisfy { $0 == 0 })
+        let tick = 1.0 / 30
+        for _ in 0..<90 { meter.update(rms: 0.0008, interval: tick) }
+        precondition(meter.level == 0)
+        meter.update(rms: 0.004, interval: tick)
+        precondition(meter.level > 0.04 && meter.level < 0.25 && meter.quietDuration == 0)
+        meter.update(rms: 0.45, interval: tick)
+        precondition(meter.level > 0.75)
+        for _ in 0..<90 { meter.update(rms: 0, interval: tick) }
+        precondition(meter.history.allSatisfy { $0 == 0 })
         print("Audio level checks passed: real-signal mapping, silence, bounded history, attack/decay, non-finite input and session reset. No microphone used.")
     }
 }

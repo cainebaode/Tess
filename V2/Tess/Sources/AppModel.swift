@@ -27,6 +27,7 @@ enum SessionPhase: Equatable {
   var settingsSection: SettingsSection = .overview
   let configurations: APIConfigurationStore
   let asr: ASRService
+  var activePanelDictation: PanelDictation?
   let recorder = AudioRecorder()
   let hotkeys = HotkeyService()
   let capture: CaptureService
@@ -36,6 +37,8 @@ enum SessionPhase: Equatable {
   @ObservationIgnored private let localStore: LocalStore
   @ObservationIgnored private var pendingCaptureDeletions: Set<String> = []
   var storageRecoveryAvailable: Bool { localStore.hasRecoveryFiles || configurations.hasRecoveryFiles }
+  var onClearWorkspaceDrafts: (() throws -> Void)?
+  var openSelectionRewrite: (() -> Void)?
   var openResult: (() -> Void)?
   var openSettings: (() -> Void)?
   var showHUD: (() -> Void)?
@@ -116,7 +119,7 @@ enum SessionPhase: Equatable {
         ? tr("实时转录暂不可用，录音仍在继续；结束后识别完整内容。", "Live preview unavailable. Recording continues; the full audio will be transcribed when you stop.")
         : recorder.elapsed >= 270 ? status : recordingHint
     case .transcribing:
-      state = .transcribing; title = tr("正在生成最终转录", "Finalizing transcript")
+      state = .transcribing; title = tr("正在识别", "Transcribing")
       detail = tr("录下的声音在本机处理", "Audio is processed on this Mac")
     case .processing:
       state = .processing; title = tr("正在整理文字", "Editing text")
@@ -154,7 +157,7 @@ enum SessionPhase: Equatable {
                        transcript: captureFailure == nil && (phase != .idle || hudFeedback != .cancelled) ? liveTranscript : "",
                        sessionID: sessionID, hasHeardSpeech: heardSpeech,
                        canUseOriginal: isTextProcessing && draft?.original.isEmpty == false,
-                       livePreviewUnavailable: liveTranscriptionUnavailable)
+                       livePreviewUnavailable: liveTranscriptionUnavailable, fixedBrandColor: preferences.fixedBrandColor == true)
   }
   var selectedTargetName: String? { target?.applicationName }
   var imageURL: URL? {
@@ -214,6 +217,7 @@ enum SessionPhase: Equatable {
       switch action {
       case .record, .custom1, .custom2:
         self.handleRecordKey(action, pressed: true, at: time)
+      case .rewriteSelection: self.openSelectionRewrite?()
       case .screenshot: self.takeScreenshot()
       case .result: self.showResult()
       case .recordLight, .recordList, .recordPolish: break
@@ -345,6 +349,7 @@ enum SessionPhase: Equatable {
   }
 
   func startRecording(mode: TextMode? = nil, attachingToScreenshot: Bool = false, localPreview: Bool = false) {
+    guard activePanelDictation == nil else { return }
     guard !busy else { if phase != .capturing { showHUD?() }; return }
     stopSpeechObservation()
     clearLearningReview()
@@ -536,7 +541,7 @@ enum SessionPhase: Equatable {
   }
 
   func retryTranscription() {
-    guard !busy, let audio = retryAudio else { return }
+    guard activePanelDictation == nil, !busy, let audio = retryAudio else { return }
     stopSpeechObservation()
     statusHUDTask?.cancel()
     captureFailure = nil
@@ -910,6 +915,7 @@ enum SessionPhase: Equatable {
   }
 
   func takeScreenshot() {
+    guard activePanelDictation == nil else { return }
     guard !busy else { status = tr("请先结束当前操作。", "Finish the current operation first."); return }
     statusHUDTask?.cancel()
     captureFailure = nil
@@ -1005,8 +1011,12 @@ enum SessionPhase: Equatable {
     showHUD?()
     dismissFeedback(after: 0.8)
   }
-  func shutdown() { cancel(); retryAudio = nil; retryExpiry?.cancel(); savePreferences(); persistResult(); hotkeys.suspend() }
+  func shutdown() { activePanelDictation?.cancel(); cancel(); retryAudio = nil; retryExpiry?.cancel(); savePreferences(); persistResult(); hotkeys.suspend() }
   func clearTemporaryContent() {
+    var workspaceCleared = true
+    activePanelDictation?.cancel()
+    do { try onClearWorkspaceDrafts?() } catch { workspaceCleared = false }
+    do { try localStore.discardRewriteDraft() } catch { workspaceCleared = false }
     cancel()
     clearLearningReview(); learningIgnored.removeAll()
     retryAudio = nil; retryExpiry?.cancel()
@@ -1017,8 +1027,15 @@ enum SessionPhase: Equatable {
     liveTranscript = ""
     hideHUDImmediately?()
     let cleared = persist(manualDraft, name: Self.manualFile)
-    guard persistResult(), cleared else { return }
-    status = tr("已清除暂存结果和截图。", "Temporary results and screenshots cleared.")
+    let resultsCleared = persistResult()
+    for file in ["recent.json", "draft.json", Self.manualFile] {
+      do { try localStore.discardRecoveryCopies(named: file) } catch { workspaceCleared = false }
+    }
+    guard cleared, resultsCleared, workspaceCleared else {
+      status = tr("部分暂存内容清除失败，请重试。", "Some temporary content could not be cleared. Please retry.")
+      return
+    }
+    status = tr("已清除暂存结果、截图和草稿。", "Temporary results, screenshots and drafts cleared.")
   }
 
   private func finish(_ message: String, showResult: Bool, showStatus: Bool = false, feedback: HUDPhase = .completed) {
@@ -1089,9 +1106,11 @@ enum SessionPhase: Equatable {
     pendingCaptureDeletions.insert(name)
   }
   private func cleanupExpired() {
+    let cutoff = Date().addingTimeInterval(-LocalStore.temporaryLifetime)
+    do { try localStore.discardRewriteDraft(olderThan: cutoff) }
+    catch { storageNotice = tr("过期选区改稿清除失败，请在数据与清理中重试。", "An expired rewrite draft could not be cleared. Retry in Data & Cleanup.") }
     guard !busy else { return }
     var changed = false
-    let cutoff = Date().addingTimeInterval(-24 * 60 * 60)
     if let pending = manualDraft, pending.createdAt < cutoff {
       manualDraft = nil
       manualText = ""

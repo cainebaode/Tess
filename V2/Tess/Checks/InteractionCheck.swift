@@ -26,17 +26,18 @@ import Foundation
     func completeHeldPartial(_ text: String) {
         let continuation = pendingPartial; pendingPartial = nil; continuation?.resume(returning: text)
     }
-    func transcribe(_ audio: RecordedAudio, sessionID: UUID, language: String?, model: ASRModel?, context: String?) async throws -> String {
+    func transcribe(_ audio: RecordedAudio, sessionID: UUID, language: String?, model: ASRModel?, context: String? = nil) async throws -> String {
         precondition(audio.sessionID == sessionID, "Retry audio must receive its new session ID")
         contexts.append(context)
         return try transcripts.removeFirst().get()
     }
 }
-enum ASRError: Error { case silence, isolatedFailure }
+enum ASRError: Error { case silence, isolatedFailure, busy, modelNotReady }
 
 @MainActor final class AudioRecorder {
     var selectedDeviceID: UInt32?
     var elapsed: TimeInterval = 0
+    var level: Float = 0
     var levelHistory = [Float](repeating: 0, count: 32)
     var isQuiet = false
     var hasSpeech = true
@@ -79,6 +80,25 @@ enum ASRError: Error { case silence, isolatedFailure }
 }
 
 @MainActor final class DeliveryService {
+    struct RewriteSelection { let pid: pid_t; let appName: String; let original: String; let writable: Bool }
+    enum RewriteCapture { case selection(RewriteSelection), manual(String), secure }
+    struct RewriteUndo { let original: String; let inserted: String }
+    enum RewriteOutcome { case replaced(RewriteUndo), unconfirmed, unavailable }
+    enum UndoOutcome { case restored, unconfirmed, unavailable }
+    var testDocument = "请在 12 月 18 日付款 3,800 元。\n完成后请回信。"
+    func captureRewriteSelection() -> RewriteCapture {
+        .selection(.init(pid: 123, appName: "隔离编辑器", original: testDocument, writable: true))
+    }
+    func replaceRewriteSelection(_ target: RewriteSelection, with replacement: String) async -> RewriteOutcome {
+        guard testDocument.utf16.elementsEqual(target.original.utf16) else { return .unavailable }
+        testDocument = replacement
+        return .replaced(.init(original: target.original, inserted: replacement))
+    }
+    func undoRewriteSelection(_ receipt: RewriteUndo) async -> UndoOutcome {
+        guard testDocument.utf16.elementsEqual(receipt.inserted.utf16) else { return .unavailable }
+        testDocument = receipt.original
+        return .restored
+    }
     final class Target {
         var applicationName = "Isolated editor"
         var applicationID: String? = "test.editor"
@@ -191,6 +211,111 @@ enum ASRError: Error { case silence, isolatedFailure }
 }
 
 @main @MainActor struct InteractionCheck {
+    private static func checkUpgradeAndSelectionRewrite(root: URL) async throws {
+        guard let endpoint = ProcessInfo.processInfo.environment["TESS_TEST_TEXT_URL"] else { return }
+        let directory = root.appendingPathComponent("v2-preferences", isDirectory: true)
+        setenv("TESS_DATA_DIRECTORY", directory.path, 1)
+        let store = LocalStore(directory: directory)
+        var previous = AppPreferences()
+        previous.shortcutVersion = 3
+        previous.promptCatalogVersion = 1
+        previous.bindings[.rewriteSelection] = nil
+        previous.bindings[.custom2] = nil
+        previous.completedOnboarding = true
+        previous.onboardingStep = 4
+        previous.onboardingPracticePassed = true
+        previous.asrModel = .qwenSmall
+        previous.microphoneID = 789
+        previous.language = .chinese
+        previous.speechLearningEnabled = true
+        let originalBindings = previous.bindings
+        try store.write(previous, name: "preferences.json")
+        let legacy = SavedResult(original: "既有听写", output: "既有听写", mode: .raw, origin: "voice")
+        try store.write(legacy, name: "draft.json")
+        let settings = APIConfigurationStore(storageDirectory: directory)
+        var config = APIPreset.all.first { $0.id == "ollama" }!.configuration()
+        config.modelID = "rewrite-check"
+        config.baseURL = endpoint
+        precondition(settings.save(config))
+        precondition(settings.setCurrent(settings.configurations[0].id))
+        let app = AppModel()
+        var migrated = app.preferences.bindings
+        precondition(migrated.removeValue(forKey: .rewriteSelection) == ShortcutAction.rewriteSelection.defaults)
+        precondition(migrated == originalBindings && app.preferences.bindings[.record] == .fn)
+        precondition(app.preferences.completedOnboarding && app.preferences.onboardingPracticePassed == true && app.preferences.onboardingStep == 4)
+        precondition(app.preferences.microphoneID == 789 && app.preferences.asrModel == .qwenSmall && app.preferences.speechLearningEnabled == true)
+        precondition(app.result?.id == legacy.id && app.configurations.current?.modelID == config.modelID)
+        var active: SelectionRewriteSession?
+        app.openSelectionRewrite = {
+            active = SelectionRewriteSession(app: app)
+            active?.startVoice()
+        }
+        app.asr.transcripts = [.success("压成三句，保留日期和金额")]
+        app.hotkeys.onPress?(.rewriteSelection, 1)
+        guard let session = active else { preconditionFailure("Shortcut must reach the selection rewrite session") }
+        try await waitFor("panel recording started") { session.voice.phase == .recording }
+        app.hotkeys.onPress?(.record, 2)
+        app.hotkeys.onRelease?(.record, 2.3)
+        precondition(!app.isRecording && app.recorder.startCount == 0)
+        session.voice.stop()
+        try await waitFor("rewrite service returned") { !session.parts.isEmpty }
+        let original = app.delivery.testDocument
+        precondition(session.instruction == "压成三句，保留日期和金额" && session.accepted == "12 月 18 日付款 3,800 元。\n请回信。")
+        precondition(app.delivery.testDocument == original && app.result?.id == legacy.id)
+        precondition(app.activePanelDictation == nil)
+        await session.applyOrUndo()
+        precondition(session.didReplace && session.canUndo && app.delivery.testDocument == session.accepted)
+        await session.applyOrUndo()
+        precondition(!session.canUndo && app.delivery.testDocument == original)
+        let expectedRevision = session.accepted
+        session.close()
+        app.shutdown()
+        let reopened = AppModel()
+        let previousRewrite = SelectionRewriteSession(app: reopened)
+        previousRewrite.restore()
+        precondition(previousRewrite.original == original && previousRewrite.accepted == expectedRevision && !previousRewrite.writable)
+        precondition(reopened.result?.id == legacy.id && reopened.preferences.bindings == app.preferences.bindings && reopened.speechMemories.isEmpty)
+        let name = LocalStore.selectionRewriteFile
+        let file = directory.appendingPathComponent(name)
+        let data = try Data(contentsOf: file)
+        let oldRecovery = try store.recoveryCopy("原文恢复副本", name: name)
+        let preferencesRecovery = try store.recoveryCopy("设置恢复副本", name: "preferences.json")
+        let expired = Date.now.addingTimeInterval(-LocalStore.temporaryLifetime - 2)
+        for url in [file, oldRecovery] {
+            try FileManager.default.setAttributes([.modificationDate: expired], ofItemAtPath: url.path)
+        }
+        let heldWindow = SelectionRewriteSession(app: reopened)
+        precondition(!heldWindow.hasSavedDraft, "A stale file cannot be restored before the cleanup timer runs")
+        reopened.showResult()
+        precondition(!FileManager.default.fileExists(atPath: file.path) && !FileManager.default.fileExists(atPath: oldRecovery.path))
+        heldWindow.restore()
+        precondition(!heldWindow.hasSavedDraft && heldWindow.parts.isEmpty)
+        try data.write(to: file)
+        let recovery = try store.recoveryCopy("原文恢复副本", name: name)
+        let originalsRecovery = try store.recoveryCopy("旧草稿恢复副本", name: "draft.json")
+        let clearedWindow = SelectionRewriteSession(app: reopened)
+        clearedWindow.restore()
+        precondition(clearedWindow.hasSavedDraft)
+        clearedWindow.instruction = "不得迟到写回"
+        clearedWindow.generate()
+        var workspaceClears = 0
+        reopened.onClearWorkspaceDrafts = { workspaceClears += 1; clearedWindow.close(); heldWindow.close(); previousRewrite.close() }
+        reopened.clearTemporaryContent()
+        try await Task.sleep(for: .milliseconds(75))
+        precondition(workspaceClears == 1 && clearedWindow.original.isEmpty && clearedWindow.parts.isEmpty && !clearedWindow.hasSavedDraft)
+        precondition(!FileManager.default.fileExists(atPath: file.path) && !FileManager.default.fileExists(atPath: recovery.path))
+        precondition(!FileManager.default.fileExists(atPath: originalsRecovery.path) && FileManager.default.fileExists(atPath: preferencesRecovery.path))
+        reopened.shutdown()
+        let afterClear = AppModel()
+        let empty = SelectionRewriteSession(app: afterClear)
+        precondition(!empty.hasSavedDraft && afterClear.result == nil && afterClear.preferences.completedOnboarding)
+        precondition(afterClear.configurations.current?.modelID == config.modelID && afterClear.preferences.speechLearningEnabled == true)
+        empty.close()
+        afterClear.shutdown()
+        print("24h expiry, explicit clear, pending rewrite cancellation and recovery-file isolation passed.")
+        print("V2 upgrade plus live AppModel, PanelDictation and selection rewrite workflow passed with loopback text service and isolated devices.")
+    }
+
     private static func checkPromptPreferences(root: URL) async throws {
         var previous = AppPreferences()
         previous.language = .english
@@ -344,6 +469,7 @@ enum ASRError: Error { case silence, isolatedFailure }
             if let priorDirectory { setenv("TESS_DATA_DIRECTORY", priorDirectory, 1) } else { unsetenv("TESS_DATA_DIRECTORY") }
             try? FileManager.default.removeItem(at: root)
         }
+        try await checkUpgradeAndSelectionRewrite(root: root)
         try await checkIndependentDraft(root: root)
         try await checkPromptPreferences(root: root)
         try await checkSpeechOptimizations(root: root)
