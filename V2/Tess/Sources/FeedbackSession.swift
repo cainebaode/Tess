@@ -235,11 +235,10 @@ final class FeedbackSession {
   func exportOutput() {
     guard let output = pendingOutput else { return }
     let panel = NSOpenPanel()
-    panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
     panel.canChooseDirectories = true; panel.canChooseFiles = false
     panel.canCreateDirectories = true
     panel.prompt = tr("导出到此处", "Export Here")
-    guard panel.runModal() == .OK, let directory = panel.url else { return }
+    guard app.capture.chooseDestination(with: panel) == .OK, let directory = panel.url else { return }
     do {
       let destination = try output.export(to: directory)
       pendingOutput = nil

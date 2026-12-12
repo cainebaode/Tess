@@ -251,7 +251,7 @@ enum SessionPhase: Equatable {
     }
     hotkeys.register(preferences.activeBindings)
     hotkeys.onPress = { [weak self] action, time in
-      guard let self else { return }
+      guard let self, NSApp?.modalWindow == nil else { return }
       switch action {
       case .record, .custom1, .custom2:
         self.handleRecordKey(action, pressed: true, at: time)

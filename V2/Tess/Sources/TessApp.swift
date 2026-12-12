@@ -21,6 +21,8 @@ enum TessApplication {
   private var resultWindow: NSWindow?
   private var screenshotWindow: ScreenshotWindow?
   private var screenshotDimmingWindows: [NSWindow] = []
+  private var choosingScreenshotFile = false
+  private var restoreScreenshotAfterFilePanel = false
   private var settingsWindow: NSWindow?
   private var studioWindow: NSWindow?
   private var returnToStudio = false
@@ -58,6 +60,9 @@ enum TessApplication {
       return
     }
     model = AppModel()
+    model.capture.presentFilePanel = { [weak self] panel in
+      self?.runScreenshotFilePanel(panel) ?? .cancel
+    }
     FeedbackRecovery.startExpiry(app: model)
     installEditingMenu()
     model.onClearWorkspaceDrafts = { [weak self] in
@@ -163,6 +168,7 @@ enum TessApplication {
 
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
     guard model != nil else { return false }
+    if choosingScreenshotFile { return true }
     if model.preferences.completedOnboarding {
       if screenshotWindow == nil { model.showStudio() }
     } else { openResult() }
@@ -421,6 +427,7 @@ enum TessApplication {
   }
 
   private func hideScreenshotWindows() {
+    restoreScreenshotAfterFilePanel = false
     screenshotWindow?.orderOut(nil)
     screenshotWindow?.contentView = nil
     screenshotWindow = nil
@@ -437,7 +444,36 @@ enum TessApplication {
     resumeStudio()
   }
 
+  private func runScreenshotFilePanel(_ panel: NSSavePanel) -> NSApplication.ModalResponse {
+    guard !choosingScreenshotFile else { return .cancel }
+    guard let editor = screenshotWindow else { return panel.runModal() }
+    choosingScreenshotFile = true
+    // The native file panel has its own system window. Hide every overlay
+    // without clearing the editor's selection, markings, or undo history.
+    editor.orderOut(nil)
+    for dimmer in screenshotDimmingWindows { dimmer.orderOut(nil) }
+    let response = panel.runModal()
+    choosingScreenshotFile = false
+    if screenshotWindow === editor {
+      restoreScreenshotAfterFilePanel = true
+      showScreenshotAfterFilePanelIfActive()
+    }
+    return response
+  }
+
+  private func showScreenshotAfterFilePanelIfActive() {
+    guard restoreScreenshotAfterFilePanel, NSApp.isActive, let editor = screenshotWindow else { return }
+    restoreScreenshotAfterFilePanel = false
+    for dimmer in screenshotDimmingWindows { dimmer.orderFrontRegardless() }
+    editor.makeKeyAndOrderFront(nil)
+  }
+
+  func applicationDidBecomeActive(_ notification: Notification) {
+    showScreenshotAfterFilePanelIfActive()
+  }
+
   func applicationDidResignActive(_ notification: Notification) {
+    guard !choosingScreenshotFile, !restoreScreenshotAfterFilePanel else { return }
     model?.capture.cancel()
     closeScreenshotEditor()
   }

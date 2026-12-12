@@ -14,6 +14,7 @@ final class CaptureService {
     @ObservationIgnored private var selectionController: ScreenshotSelectionController?
     @ObservationIgnored private(set) var placement: ScreenshotPlacement?
     @ObservationIgnored private var requestedScreenPermission = false
+    @ObservationIgnored var presentFilePanel: ((NSSavePanel) -> NSApplication.ModalResponse)?
 
     init(capturesDirectory: URL) {
         self.capturesDirectory = capturesDirectory
@@ -156,13 +157,16 @@ final class CaptureService {
             return false
         }
         let panel = NSSavePanel()
-        panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
         panel.allowedContentTypes = [.png]
         panel.nameFieldStringValue = "Tess-\(Date.now.formatted(.iso8601.year().month().day())).png"
         panel.canCreateDirectories = true
-        guard panel.runModal() == .OK, let destination = panel.url else { return nil }
+        guard chooseDestination(with: panel) == .OK, let destination = panel.url else { return nil }
         do { try data.write(to: destination, options: .atomic); return true }
         catch { lastError = "保存 PNG 失败，请选择其他位置。"; return false }
+    }
+
+    func chooseDestination(with panel: NSSavePanel) -> NSApplication.ModalResponse {
+        presentFilePanel?(panel) ?? panel.runModal()
     }
 
     func delete(_ url: URL) {
