@@ -23,8 +23,10 @@ enum TessApplication {
   private var screenshotDimmingWindows: [NSWindow] = []
   private var choosingScreenshotFile = false
   private var restoreScreenshotAfterFilePanel = false
-  private var settingsWindow: NSWindow?
   private var studioWindow: NSWindow?
+  #if TESS_INTERNAL_CHECKS
+  private var hudPreviewWindow: NSWindow?
+  #endif
   private var returnToStudio = false
   private var hud: HUDWindowController?
 
@@ -44,11 +46,11 @@ enum TessApplication {
       return
     }
     if CommandLine.arguments.contains("--hud-preview") {
-      settingsWindow = window(title: "Tess · 隔离原生动效预览", size: NSSize(width: 700, height: 720))
+      hudPreviewWindow = window(title: "Tess · 隔离原生动效预览", size: NSSize(width: 700, height: 720))
       let view = NSHostingView(rootView: HUDPreviewCard(autoplay: ProcessInfo.processInfo.environment["TESS_PREVIEW_AUTOPLAY"] == "1"))
       view.sizingOptions = []
-      settingsWindow?.contentView = view
-      settingsWindow?.makeKeyAndOrderFront(nil)
+      hudPreviewWindow?.contentView = view
+      hudPreviewWindow?.makeKeyAndOrderFront(nil)
       NSApplication.shared.activate(ignoringOtherApps: true)
       return
     }
@@ -87,8 +89,10 @@ enum TessApplication {
     model.hideHUD = { [weak self] in self?.hud?.hide() }
     model.hideHUDImmediately = { [weak self] in self?.hud?.hide(immediately: true) }
     model.hideWindows = { [weak self] in
-      self?.resultWindow?.orderOut(nil); self?.settingsWindow?.orderOut(nil)
-      self?.closeScreenshotEditor()
+      guard let self else { return }
+      self.resultWindow?.orderOut(nil)
+      if self.model.showingWorkspaceSettings { self.studioWindow?.orderOut(nil) }
+      self.closeScreenshotEditor()
     }
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     if let button = statusItem.button {
@@ -123,7 +127,7 @@ enum TessApplication {
       } else { openResult() }
       DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
         guard let self else { return }
-        let window = preview == "settings" ? self.settingsWindow : ["hud", "capture-permission"].contains(preview) ? self.hud?.window : self.resultWindow
+        let window = preview == "settings" ? self.studioWindow : ["hud", "capture-permission"].contains(preview) ? self.hud?.window : self.resultWindow
         if preview == "menubar", let button = self.statusItem.button {
           let center = NSPoint(x: button.frame.midX, y: button.frame.midY)
           precondition(button.hitTest(center) === button, "The animated icon must leave menu clicks on the original button")
@@ -297,15 +301,19 @@ enum TessApplication {
   @objc private func showStudio() { model.showStudio() }
   @objc private func dictateToStudio() { model.toggleStudioVoice() }
   private func resumeStudio() {
-    if returnToStudio { presentStudio() }
+    if returnToStudio { presentWorkspace() }
   }
   private func presentStudio() {
+    model.showingWorkspaceSettings = false
+    presentWorkspace()
+  }
+  private func presentWorkspace() {
     returnToStudio = false
     closeScreenshotEditor()
     let title = "Tess · " + model.tr("工作台", "Studio")
     if studioWindow == nil {
       let panel = window(title: title, size: NSSize(width: 1160, height: 746))
-      let view = NSHostingView(rootView: StudioView(app: model))
+      let view = NSHostingView(rootView: WorkspaceView(app: model))
       view.sizingOptions = []
       panel.contentView = view
       panel.minSize = NSSize(width: 900, height: 620)
@@ -314,6 +322,7 @@ enum TessApplication {
       studioWindow = panel
     }
     studioWindow?.title = title
+    if studioWindow?.isMiniaturized == true { studioWindow?.deminiaturize(nil) }
     studioWindow?.makeKeyAndOrderFront(nil)
     NSApplication.shared.activate(ignoringOtherApps: true)
   }
@@ -479,18 +488,28 @@ enum TessApplication {
   }
 
   @objc private func openSettings() {
-    if settingsWindow == nil {
-      settingsWindow = window(title: "Tess · " + model.tr("设置", "Settings"), size: NSSize(width: 940, height: 730))
-      let view = NSHostingView(rootView: SettingsView(app: model))
-      view.sizingOptions = []
-      settingsWindow?.contentView = view
-      settingsWindow?.minSize = NSSize(width: 850, height: 660)
-      settingsWindow?.isOpaque = false
-      settingsWindow?.backgroundColor = .clear
-      settingsWindow?.setFrameAutosaveName("TessV2.Settings")
+    guard !choosingScreenshotFile else { return }
+    model.showingWorkspaceSettings = true
+    presentWorkspace()
+  }
+  private struct WorkspaceView: View {
+    let app: AppModel
+
+    var body: some View {
+      ZStack {
+        // Keep the workspace alive so returning preserves its navigation and editor state.
+        if app.preferences.completedOnboarding {
+          StudioView(app: app)
+            .opacity(app.showingWorkspaceSettings ? 0 : 1)
+            .allowsHitTesting(!app.showingWorkspaceSettings)
+            .accessibilityHidden(app.showingWorkspaceSettings)
+            .disabled(app.showingWorkspaceSettings)
+        }
+        if app.showingWorkspaceSettings {
+          SettingsView(app: app, backToStudio: app.preferences.completedOnboarding ? { app.showStudio() } : nil)
+        }
+      }
     }
-    settingsWindow?.makeKeyAndOrderFront(nil)
-    NSApplication.shared.activate(ignoringOtherApps: true)
   }
   private func window(title: String, size: NSSize) -> NSWindow {
     let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)

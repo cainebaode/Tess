@@ -155,7 +155,7 @@ struct StudioView: View {
                 }
             }
             Divider()
-            Button { app.showSettings(.overview) } label: {
+            Button { app.openSettings?() } label: {
                 Label(app.tr("Tess 设置", "Tess Settings"), systemImage: "gearshape")
             }.buttonStyle(.plain).foregroundStyle(SettingsTheme.secondary)
         }.padding(.horizontal, 14).padding(.bottom, 19).background { SettingsSidebarBackdrop() }
@@ -168,9 +168,10 @@ struct StudioView: View {
                     Button(app.tr("新建文稿", "New document")) { create() }.keyboardShortcut("n")
                     Divider()
                     ForEach(sorted) { doc in Button(name(doc)) { store.select(doc.id) } }
-                    Divider()
-                    Button(app.tr("设置", "Settings")) { app.showSettings(.overview) }
                 } label: { Image(systemName: "folder") }.menuStyle(.borderlessButton).fixedSize()
+                Button { app.openSettings?() } label: { Image(systemName: "gearshape") }
+                    .accessibilityLabel(app.tr("设置", "Settings"))
+                    .help(app.tr("打开设置", "Open Settings"))
             }
             if wide && !focus {
                 Button { hideLibrary.toggle() } label: { Image(systemName: "sidebar.left") }

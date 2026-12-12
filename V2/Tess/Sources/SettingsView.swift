@@ -5,6 +5,7 @@ import SwiftUI
 
 struct SettingsView: View {
     var app: AppModel
+    var backToStudio: (() -> Void)? = nil
     private var section: SettingsSection { app.settingsSection }
     @State private var editingConfiguration: APIConfiguration?
     @State private var editingPrompt: TextPrompt?
@@ -137,13 +138,19 @@ struct SettingsView: View {
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 9) {
-                TessAvatar(size: 35)
-                TessWordmark(size: 30)
-                Text("V2.3").font(.system(size: 10, weight: .bold, design: .rounded))
-                    .padding(.horizontal, 6).padding(.vertical, 3)
-                    .foregroundStyle(SettingsTheme.accent).background(SettingsTheme.accent.opacity(0.1), in: Capsule())
-            }.padding(.horizontal, 10).padding(.top, 13).padding(.bottom, 15)
+            if let backToStudio {
+                Button(action: backToStudio) {
+                    Label(app.tr("返回工作台", "Back to Studio"), systemImage: "chevron.left")
+                        .font(.system(size: 14, weight: .semibold))
+                        .frame(maxWidth: .infinity, minHeight: 16, alignment: .leading)
+                }.buttonStyle(SettingsNavigationStyle(isSelected: false))
+                    .padding(.top, 13).padding(.bottom, 14)
+            } else {
+                HStack(spacing: 9) {
+                    TessAvatar(size: 35)
+                    TessWordmark(size: 30)
+                }.padding(.horizontal, 10).padding(.top, 13).padding(.bottom, 15)
+            }
             Button { showCommands = true } label: {
                 HStack(spacing: 7) {
                     Image(systemName: "magnifyingglass")
@@ -174,7 +181,7 @@ struct SettingsView: View {
             }.buttonStyle(SettingsNavigationStyle(isSelected: false))
             Text("Tess  \(appVersion)").font(.caption.monospacedDigit()).foregroundStyle(SettingsTheme.muted)
                 .padding(.horizontal, 12).padding(.bottom, 16)
-        }.padding(.horizontal, 14).frame(width: 214).frame(maxHeight: .infinity)
+        }.padding(.horizontal, 14).frame(width: 210).frame(maxHeight: .infinity)
             .background(SettingsSidebarBackdrop().ignoresSafeArea())
     }
 
@@ -243,7 +250,6 @@ struct SettingsView: View {
             .frame(maxWidth: .infinity, minHeight: 178)
             .background { DictationArtwork() }.clipShape(RoundedRectangle(cornerRadius: 21, style: .continuous))
             HStack(spacing: 12) {
-                quickAction(.studio, .studio)
                 quickAction(.capture, .screenshot)
                 quickAction(.result, .result)
                 quickAction(.paste, nil)

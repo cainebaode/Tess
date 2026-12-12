@@ -25,6 +25,7 @@ enum SessionPhase: Equatable {
   private(set) var isPracticing = false
   private(set) var practiceTranscript = ""
   var settingsSection: SettingsSection = .overview
+  var showingWorkspaceSettings = false
   let configurations: APIConfigurationStore
   let asr: ASRService
   var activePanelDictation: PanelDictation?
