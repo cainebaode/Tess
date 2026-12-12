@@ -52,7 +52,9 @@ Apple Silicon · macOS 26 或更新版本
 
 ### Mac V2 源码
 
-[V2 工程](V2/Tess) 的本机开发版为 **2.1.0 build 49**，基线为标签 `V2`（2.0.0 build 45）。沿用原截图快捷键，框选后可翻译、追问或逐点录制反馈，导出带说明的 PNG 或标注图与 Markdown。截图文字在本机识别。画面问答在预览裁剪图、确认接收服务后发送。选中文字可从菜单「语音修改选区」进入差异预览与安全写回。听写和面板口述时，绿色精灵会歪头倾听，随声音起伏，停顿时悬停。[本机迭代状态](docs/development.md) · [录音精灵](V2/Tess/Sources/Design/RecordingSpirit.swift) · [图标三维源资产](assets/branding/tess-spirit/tess-spirit.usda)
+[V2 工程](V2/Tess) 的本机试用版为 **2.2.0 build 50**，基于 V2.1 build 49。「常用片段」支持把最近结果存成多行模板，用 Fn 单独说“插入我的验收模板”即可在本机展开已保存的示例，默认先预览。「词库与学习」支持按项目批量导入术语、检查冲突和从菜单栏切换词库。[本机验收清单](V2/Tess/Checks/MacAcceptance.html)
+
+沿用原截图快捷键，框选后可翻译、追问或逐点录制反馈，导出带说明的 PNG 或标注图与 Markdown。截图文字在本机识别。画面问答在预览裁剪图、确认接收服务后发送。选中文字可从菜单「语音修改选区」进入差异预览与安全写回。听写和面板口述时，绿色精灵会歪头倾听，随声音起伏，停顿时悬停。[本机迭代状态](docs/development.md) · [录音精灵](V2/Tess/Sources/Design/RecordingSpirit.swift) · [图标三维源资产](assets/branding/tess-spirit/tess-spirit.usda)
 
 在仓库根目录运行 `./V2/build.sh` 构建开发版，首次构建需要取得锁定版本的 Swift 依赖。默认开发产物采用临时签名，基础识别模型可在应用中下载。公开安装包见上方「下载 Mac 版」入口。
 
